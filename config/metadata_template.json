@@ -1,0 +1,19 @@
+{
+  "target_owner": "Not provided",
+  "target_custodian": "Not provided",
+  "target_name": "Example Portal",
+  "target_type": "Web Application",
+  "target_ip": "Not provided",
+  "target_url": "https://example.invalid",
+  "assessment_type": "Web Application Vulnerability Assessment",
+  "assessment_date": "2026-12-01",
+  "credentials_used": "Not provided",
+  "technology_footprint": "Not provided",
+  "web_server_cdn": "Not provided",
+  "languages": "Not provided",
+  "platform_cms": "Not provided",
+  "date_of_issuance": "2026-12-01",
+  "document_version": "1.0",
+  "reference_number": "PKCERT-VA-2026-0001",
+  "classification": "CONFIDENTIAL"
+}

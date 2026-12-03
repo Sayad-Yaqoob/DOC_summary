@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
@@ -221,3 +222,30 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+=======
+# Virtual environment & Python cache
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Sensitive assessment inputs & generated reports
+input/*
+!input/.gitkeep
+output/*
+!output/.gitkeep
+*.docx
+*.pdf
+*.tmp
+*.log
+
+# Local metadata overrides containing target info
+config/*.local.json
+>>>>>>> 1098011 (Initial commit)

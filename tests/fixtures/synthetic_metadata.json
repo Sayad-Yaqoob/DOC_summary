@@ -1,0 +1,19 @@
+{
+  "target_owner": "Synthetic Public Sector Department",
+  "target_custodian": "Synthetic IT Directorate",
+  "target_name": "Synthetic Citizen Portal",
+  "target_type": "Web Application",
+  "target_ip": "192.0.2.10",
+  "target_url": "https://portal.example.invalid",
+  "assessment_type": "Web Application Security Assessment",
+  "assessment_date": "2026-12-01",
+  "credentials_used": "Unauthenticated & Standard User Role",
+  "technology_footprint": "Containerized reverse-proxy deployment",
+  "web_server_cdn": "Nginx 1.24",
+  "languages": "PHP 8.2, JavaScript",
+  "platform_cms": "Custom Portal Framework",
+  "date_of_issuance": "2026-12-01",
+  "document_version": "1.0",
+  "reference_number": "PKCERT-SYNTH-2026-001",
+  "classification": "CONFIDENTIAL"
+}

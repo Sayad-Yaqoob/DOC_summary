@@ -1,0 +1,54 @@
+{
+  "organization": {
+    "name": "NATIONAL CYBER EMERGENCY RESPONSE TEAM OF PAKISTAN (PKCERT)",
+    "short_name": "PKCERT",
+    "government": "Government of Pakistan",
+    "program": "Guardian — National Web Asset Registry",
+    "issuing_authority": "Pakistan's National Cyber Emergency Response Team (PKCERT)",
+    "support_email": "support@pkcert.gov.pk",
+    "support_portal": "https://pkcert.gov.pk",
+    "support_note": "For clarifications, remediation verification, or re-assessment scheduling, contact the PKCERT Vulnerability Assessment Team referencing the Document Reference No."
+  },
+  "assets": {
+    "logo_path": "assets/logo.png",
+    "fallback_logo_path": "logo.png"
+  },
+  "report_defaults": {
+    "document_version": "1.0",
+    "classification": "CONFIDENTIAL",
+    "default_placeholder": "Not provided",
+    "include_severity_chart": true,
+    "min_findings_for_chart": 2
+  },
+  "pdf": {
+    "backend": "reportlab",
+    "libreoffice_paths": [
+      "soffice",
+      "libreoffice",
+      "C:\\Program Files\\LibreOffice\\program\\soffice.exe",
+      "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe"
+    ]
+  },
+  "privacy": {
+    "local_only": true,
+    "log_sensitive_fields": false,
+    "groq": {
+      "enabled": false,
+      "model": "openai/gpt-oss-20b",
+      "fallback_models": [
+        "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b",
+        "llama-3.3-70b-versatile"
+      ],
+      "temperature": 0.2,
+      "timeout_seconds": 45,
+      "require_explicit_opt_in": true,
+      "allowed_fields": [
+        "total_findings",
+        "severity_distribution",
+        "severity_percentages",
+        "vulnerability_categories"
+      ]
+    }
+  }
+}
