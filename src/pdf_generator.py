@@ -451,6 +451,9 @@ def _generate_pdf_with_reportlab(
                 )
             )
             story.append(KeepTogether([head_para, meta_tbl]))
+            if entry.contextual_note:
+                story.append(Paragraph("Contextual Note", styles["h3"]))
+                story.append(Paragraph(_rl_safe(entry.contextual_note), styles["body"]))
             story.append(Paragraph("Impact", styles["h3"]))
             story.append(Paragraph(_rl_safe(entry.impact), styles["body"]))
             story.append(Paragraph("Remediation", styles["h3"]))

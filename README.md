@@ -1,25 +1,48 @@
-<<<<<<< HEAD
-# DOC_summary
-=======
 # PKCERT Cybersecurity Assessment Report Automation System
 
-A deterministic, 100% locally operated Python application that converts expert-reviewed cybersecurity vulnerability CSV files into structured, confidential PKCERT Security Assessment Reports in Microsoft Word (`.docx`) and PDF (`.pdf`) formats.
+A reliable, locally operated Python application that converts expert-reviewed cybersecurity vulnerability CSV files into structured, confidential PKCERT Security Assessment Reports in editable Microsoft Word / WPS Writer (`.docx`) and local PDF (`.pdf`) formats.
+
+It supports three interchangeable report-generation modes through a provider-independent AI layer (`src/ai/`):
+
+1. **Deterministic Python (Default, No AI)**: 100% local rule- and template-based generation with zero AI models or network calls.
+2. **Ollama (Local AI)**: Local AI inference via Ollama's loopback HTTP API (`http://127.0.0.1:11434`)—assessment findings stay strictly on your local machine.
+3. **Groq (Cloud AI, Aggregate-Only)**: Hosted Groq Executive Summary generation using **only** approved aggregate statistics (`total_findings`, `severity_distribution`, `severity_percentages`, and generic `vulnerability_categories`) after explicit user consent.
 
 ---
 
-## Features
+## Architecture Overview
 
-- **100% Local & Confidential Processing**: Operates entirely offline without transmitting CSV records, URLs, IP addresses, payloads, source code, or report contents to external APIs or cloud services.
-- **Deterministic Data Integrity**: Preserves all original scanner findings, identifiers (`check_id`, `track_id`, `ignore_id`, CSV row index), severities, and CVSS v3 data without altering technical meaning or silently dropping duplicates or malformed rows.
-- **Strict PKCERT Report Structure**:
-  1. Front Page with supplied `logo.png`, institutional header, document metadata table, and Important Note.
-  2. Executive Summary with deterministic statistics, highest-severity findings, and optional local Matplotlib severity chart.
-  3. Section 1: Summary of Findings (Basic Information, Consolidated Application Summary, Technology Footprint).
-  4. Section 2: Vulnerability Assessment Findings (consolidated, severity-ordered table with repeating headers).
-  5. Section 3: Detailed Analysis (`3.1`, `3.2`, ... per finding, including Impact, Remediation, CVSS v3, CWE/CVE, and formatted Technical Evidence).
-  6. Section 4: Recommendations (prioritized timeline mapping and exact-match consolidation retaining all affected endpoints and finding numbers).
-  7. Technical Support & End of Document marker.
-- **End-to-End Completeness Verification**: Reconciles CSV records read, accepted, empty, and malformed against summary table rows, detailed analysis entries, recommendation mappings, finding identifiers, and severity distributions.
+**Local Python Processing (Source of Truth)**
+- Reads and validates 22-column vulnerability CSVs and optional assessment metadata.
+- Performs all severity classifications, CVSS extraction, statistical calculations, endpoint preservation, and remediation grouping.
+- Generates editable `.docx` reports (`python-docx`, compatible with WPS Writer and Microsoft Word) and local `.pdf` reports (`ReportLab`, no LibreOffice or MS Office required).
+- Runs both record-level completeness checks and post-generation document verification (`verify_generated_documents`) on the saved DOCX and PDF files.
+
+**Provider-Independent AI Layer (`src/ai/`)**
+- `ProviderManager` routes requests to `DeterministicProvider`, `OllamaProvider`, or `GroqProvider` via a common `BaseAIProvider` contract—never switching providers silently on error.
+- `content_validator.py` enforces strict section contracts (max paragraphs, max words, rejecting markdown fences/headings/duplicate paragraphs/hallucinated specifics) and falls back deterministically if an AI response fails validation.
+
+```text
+CSV + Assessment Metadata
+        |
+        v
+Local Python Processing
+        |
+        +----> Validation, Analysis & Statistics
+        |
+        +----> ProviderManager (Deterministic | Ollama Local | Groq Aggregate-Only)
+        |             |                               |
+        |             +--> Local Loopback Ollama      +--> Sanitized Aggregate JSON -> Groq API
+        |                                                       (explicit consent required)
+        v
+Local Contract & Factual Validation
+        |
+        v
+DOCX (python-docx) & Local PDF (ReportLab)
+        |
+        v
+Post-Generation Document & Integrity Verification
+```
 
 ---
 
@@ -29,37 +52,40 @@ A deterministic, 100% locally operated Python application that converts expert-r
 ├── assets/
 │   └── logo.png                  # Unmodified copy of supplied PKCERT crest
 ├── config/
-│   ├── settings.json             # Organization defaults, PDF backend, privacy gates
+│   ├── settings.json             # Organization defaults, PDF backend, Ollama/Groq config
 │   └── metadata_template.json    # Sample assessment metadata template
 ├── input/                        # Local input directory (CSV files excluded from Git)
 ├── output/                       # Local output directory (DOCX/PDF excluded from Git)
 ├── src/
-│   ├── analyzer.py               # Deterministic severity sorting and Pandas statistics
-│   ├── chart_generator.py        # Local Matplotlib severity bar chart
-│   ├── csv_reader.py             # Resilient UTF-8/BOM/cp1252 CSV reader & anomaly detector
-│   ├── data_models.py            # Pydantic internal finding, metadata, and validation models
-│   ├── docx_generator.py         # Modular python-docx report builder (WPS Writer & Word compatible)
-│   ├── groq_narrator.py          # Optional privacy-scoped Groq LLM narrative writer
-│   ├── integrity_checker.py      # Full identifier/count/severity completeness verifier
+│   ├── ai/
+│   │   ├── base_provider.py      # Common provider ABC, status models, normalized errors
+│   │   ├── content_validator.py  # Per-section output contracts & factual checks
+│   │   ├── deterministic_provider.py
+│   │   ├── groq_provider.py      # Aggregate-only Groq Cloud adapter
+│   │   ├── ollama_provider.py    # Loopback-only local Ollama HTTP adapter
+│   │   ├── privacy_policy.py     # Outbound allowlists, loopback checks, consent text
+│   │   └── provider_manager.py   # Provider routing without silent fallback
+│   ├── analyzer.py
+│   ├── chart_generator.py
+│   ├── csv_reader.py
+│   ├── data_models.py
+│   ├── docx_generator.py         # 1-inch margins, justified prose, fixed WPS-safe tables
+│   ├── groq_narrator.py          # Compatibility wrapper around src.ai.groq_provider
+│   ├── integrity_checker.py      # Completeness + saved DOCX/PDF document verification
 │   ├── main.py                   # CLI entrypoint and pipeline orchestrator
-│   ├── pdf_generator.py          # Local ReportLab (or optional LibreOffice) PDF generator
-│   ├── privacy_guard.py          # Local-only enforcement, redaction, and consent disclosure
-│   ├── recommendation_engine.py  # Exact-text remediation grouping & priority mapping
-│   ├── report_content.py         # Deterministic PKCERT report model builder
-│   ├── ui.py                     # Lightweight Tkinter desktop application
-│   └── validator.py              # Schema validation, gap detection, duplicate flagging
+│   ├── pdf_generator.py          # Local ReportLab PDF generator
+│   ├── privacy_guard.py          # Compatibility re-export of src.ai.privacy_policy
+│   ├── recommendation_engine.py
+│   ├── report_content.py
+│   ├── text_sanitizer.py         # XML control char & symbol filtering
+│   ├── ui.py                     # 4-stage Tkinter desktop UI
+│   └── validator.py
 ├── tests/
 │   ├── fixtures/                 # Synthetic non-confidential test CSV & metadata fixtures
-│   ├── test_analyzer.py
-│   ├── test_csv_reader.py
-│   ├── test_groq_integration.py
-│   ├── test_integrity.py
-│   ├── test_report_generation.py
-│   ├── test_ui.py
-│   └── test_validator.py
+│   └── test_*.py
 ├── .env.example
 ├── .gitignore
-├── logo.png                      # Original supplied PKCERT logo (untouched)
+├── logo.png
 ├── requirements.txt
 └── README.md
 ```
@@ -77,172 +103,103 @@ A deterministic, 100% locally operated Python application that converts expert-r
    ```powershell
    pip install -r requirements.txt
    ```
-3. No office suite (neither Microsoft Office nor LibreOffice) is required. Editable `.docx` files are generated via `python-docx` (compatible with **WPS Writer** and Microsoft Word) and `.pdf` files are generated locally via **ReportLab**.
-
----
-
-## Optional Groq API Configuration
-
-The application operates 100% locally by default. When explicitly enabled by the user, Groq assists **only** with drafting the high-level **Executive Summary** from strictly aggregate, non-identifying statistics:
-
-1. Copy `.env.example` to `.env` in the project root:
+3. Copy `.env.example` to `.env`:
    ```powershell
    Copy-Item .env.example .env
    ```
-2. Set your Groq API key inside `.env`:
+4. No office suite (neither Microsoft Office nor LibreOffice) is required. Generated `.docx` files open cleanly in **WPS Writer** and Microsoft Word, and `.pdf` files are generated locally via **ReportLab**.
+
+---
+
+## Colleague Handover: Ollama Setup (Local AI)
+
+The Ollama adapter (`src/ai/ollama_provider.py`) and UI/CLI controls are **already implemented**. Because model weights are not committed to Git, perform these steps on the target workstation:
+
+1. **Install Ollama** from https://ollama.com/download and verify `ollama --version`.
+2. **Pull your chosen model** locally (for example):
+   ```powershell
+   ollama pull llama3.2
+   ```
+3. **Configure `.env`** (or `config/settings.json` under `ai.ollama`):
+   ```text
+   OLLAMA_BASE_URL=http://127.0.0.1:11434
+   OLLAMA_MODEL=llama3.2
+   ```
+   *(Loopback hosts `127.0.0.1` / `localhost` / `::1` are enforced by default; remote Ollama hosts are blocked by privacy policy.)*
+4. **Start the local Ollama service**:
+   ```powershell
+   ollama serve
+   ```
+5. **Test the connection** in the Desktop UI (select **Ollama (Local AI)** in Stage 2 and click **Test Connection**) or run via CLI:
+   ```powershell
+   .\.venv\Scripts\python -m src.main --csv tests\fixtures\synthetic_sample_assessment.csv --metadata tests\fixtures\synthetic_metadata.json --provider ollama
+   ```
+
+---
+
+## Optional Groq Setup (Cloud Aggregate-Only)
+
+1. Set your API key in `.env`:
    ```text
    GROQ_API_KEY=your_api_key_here
    ```
-3. Configure the Groq model name (default: `openai/gpt-oss-20b`, with `fallback_models`) in `config/settings.json` under `privacy.groq.model`.
-
-> **Privacy Disclosure:** Raw assessment data remains on the local machine. When you enable Groq-assisted Executive Summary generation and grant explicit consent, **only the approved aggregate statistics** (`total_findings`, `severity_distribution`, `severity_percentages`, and generic `vulnerability_categories` counts) are transmitted to the Groq API. No organization names, personal data, IP addresses, URLs, endpoints, payloads, source code, finding descriptions, remediation text, CVSS vectors, or tracking IDs are ever transmitted.
-
----
-
-## Privacy & Processing Architecture
-
-**Local Python Processing**
-- Reads and validates assessment data.
-- Performs all calculations and technical analysis.
-- Maintains original findings and identifiers internally for reconciliation.
-- Generates factual tables and report sections.
-- Creates DOCX and PDF files locally.
-
-**Groq LLM (Optional, Aggregate-Only)**
-- Receives only approved aggregate statistics (`total_findings`, `severity_distribution`, `severity_percentages`, `vulnerability_categories`).
-- Generates the high-level Executive Summary text.
-- Does not receive raw vulnerability findings, assessment metadata, or personal information.
-- Does not control technical calculations, factual tables, or report integrity; responses failing local numerical/factual validation automatically fall back to the deterministic local Executive Summary.
-
-```text
-CSV + Assessment Metadata
-        |
-        v
-Local Python Processing
-        |
-        +----> Validation and Analysis
-        |
-        +----> Statistics and Integrity Checks
-        |
-        +----> Sanitized Aggregate Data
-                    |
-                    v
-                 Groq API
-                    |
-                    v
-          Executive Summary Text
-                    |
-                    v
-           Local Validation
-                    |
-                    v
-            Report Generation
-                    |
-             +------+------+
-             |             |
-             v             v
-            DOCX          PDF
-```
+2. Model selection is configurable in `config/settings.json` under `privacy.groq.model` (default: `openai/gpt-oss-20b` with `fallback_models`).
+3. Explicit user confirmation is required before every Groq assessment run. **Never** enable Groq without reviewing the disclosure: approved aggregate counts (`total_findings`, `severity_distribution`, `severity_percentages`, and generic `vulnerability_categories`) are sent to Groq's external API, while all raw findings, descriptions, endpoints, URLs, IPs, payloads, source code, CVSS vectors, and metadata stay strictly on your machine.
 
 ---
 
-## Usage
+## Running the Application
 
-### Option A: Desktop User Interface (Tkinter)
+### Desktop UI (Recommended)
 
-Launch the lightweight Windows desktop application:
 ```powershell
 .\.venv\Scripts\python -m src.ui
 ```
-Or via the CLI launcher:
-```powershell
-.\.venv\Scripts\python -m src.main --gui
-```
+*(Or `.\.venv\Scripts\python src\ui.py` / `.\.venv\Scripts\python -m src.main --gui`)*
 
-From the desktop interface you can:
-1. Browse and select the findings CSV, optional metadata JSON (or edit fields directly in the **Assessment Metadata** tab), and output directory.
-2. Specify a **Custom Output Name** and collision handling (**Auto-increment `_v2/_v3`**, **Overwrite**, or **Fail if exists**).
-3. View live Groq API configuration status (`.env` path & model) and choose Local-Only or Groq-Assisted Executive Summary mode (with explicit privacy consent dialog).
-4. Monitor non-blocking 7-stage progress and open the generated DOCX (e.g. in WPS Writer), PDF, or output folder directly upon completion.
+Follow the 4 stages in the window:
+1. **Stage 1: Assessment Input** — Browse for the findings CSV, optional metadata JSON (or fill in the **Assessment Metadata** tab), and output folder.
+2. **Stage 2: AI Provider** — Choose **Deterministic Python**, **Ollama (Local AI)**, or **Groq (Cloud AI)** and click **Test Connection** to verify readiness.
+3. **Stage 3: Report Configuration** — Optionally set a custom output filename, collision policy (`Auto-increment _v2/_v3`, `Overwrite`, or `Fail`), and PDF generation toggle.
+4. **Stage 4: Generation and Results** — Click **Generate Report** to run in a non-blocking background thread with 7-stage progress, then click **Open DOCX**, **Open PDF**, or **Open Output Folder**.
 
-### Option B: Command-Line Interface
+### Command-Line Interface (CLI)
 
-Using CLI flags (local-only):
-```powershell
-.\.venv\Scripts\python -m src.main `
-  --csv path\to\assessment.csv `
-  --metadata config\target_meta.local.json `
-  --output-dir output
-```
-
-With optional Groq narrative writing:
-```powershell
-.\.venv\Scripts\python -m src.main `
-  --csv path\to\assessment.csv `
-  --metadata config\target_meta.local.json `
-  --output-dir output `
-  --use-groq
-```
-
-Or interactively:
-```powershell
-.\.venv\Scripts\python -m src.main --interactive
-```
-
-### CLI Options
-
-| Flag | Description |
-|---|---|
-| `--csv` | Path to the expert-reviewed vulnerability CSV file |
-| `--metadata` | Path to target & document metadata JSON |
-| `--output-dir` | Output directory (default: `output`) |
-| `--output-name` | Optional custom base filename (without extension) |
-| `--collision-policy` | `fail`, `overwrite`, or `auto_increment` (`_v2`, `_v3`, ...) |
-| `--settings` | Path to settings JSON (default: `config/settings.json`) |
-| `--pdf-backend` | `reportlab` (default), `auto`, `libreoffice`, or `none` |
-| `--use-groq` | Enable optional Groq-assisted narrative writing (requires `GROQ_API_KEY` in `.env` and privacy consent) |
-| `--groq-consent` | Confirm Groq privacy disclosure non-interactively |
-| `--gui` | Launch the Tkinter desktop interface |
-| `--allow-incomplete-draft` | Allow generating a clearly marked `INCOMPLETE DRAFT` when malformed CSV rows are present |
-| `--overwrite` | Allow replacing existing output files with the same filename |
-| `--interactive` | Prompt interactively for CSV path and assessment metadata |
-
----
-
-## CSV Input Schema
-
-The validator expects the 22 standard columns:
-`check_name`, `severity`, `location`, `location_appsource`, `affected_params`, `vulnerable_lines`, `injected_data`, `matched_signature`, `check_id`, `ignore_id`, `track_id`, `description`, `solution`, `vulnerable_code`, `user_notes`, `severity_4step`, `cvss3_vector`, `cvss3_score`, `cvss3_base_score`, `cvss3_severity`, `ref_cwe`, `ref_cve`.
-
-- Missing expected columns and unexpected additional columns are detected and reported distinctly from empty cells.
-- UTF-8, UTF-8 with BOM, `cp1252`, and `latin-1` encodings are supported cleanly.
-- Duplicate-looking findings are flagged in the validation summary and **retained** in full.
-- Structurally malformed rows are blocked by default unless `--allow-incomplete-draft` is explicitly passed.
-
----
-
-## Privacy & Security Controls
-
-- **Default Local-Only Mode**: Zero network calls during CSV parsing, analysis, charting, DOCX generation, PDF generation, or validation.
-- **No Sensitive Logging**: Validation warnings, error messages, and `_validation_summary.json` exclude URLs, IPs, payloads, descriptions, matched signatures, and vulnerable code.
-- **Optional External LLM Gate**: `config/settings.json` sets `privacy.groq.enabled = false` and requires explicit user consent before transmitting approved aggregate statistics. `privacy_guard.py` enforces an explicit strict allowlist (`OutboundGroqPayload` + `validate_outbound_groq_payload`) and raises `PrivacyViolationError` if any restricted field or unexpected key is present. Raw assessment findings, metadata, URLs, IPs, payloads, and source code never leave the local workstation.
-- **Git Exclusions**: `.gitignore` excludes `input/*`, `output/*`, `*.docx`, `*.pdf`, `.env`, and `config/*.local.json`.
+- **Deterministic (No AI)**:
+  ```powershell
+  .\.venv\Scripts\python -m src.main --csv path\to\assessment.csv --metadata path\to\metadata.json --provider deterministic
+  ```
+- **Ollama (Local AI)**:
+  ```powershell
+  .\.venv\Scripts\python -m src.main --csv path\to\assessment.csv --metadata path\to\metadata.json --provider ollama --ollama-model llama3.2
+  ```
+- **Groq (Cloud Aggregate-Only)**:
+  ```powershell
+  .\.venv\Scripts\python -m src.main --csv path\to\assessment.csv --metadata path\to\metadata.json --provider groq
+  ```
 
 ---
 
 ## Testing
 
-Run the full automated test suite using `pytest`:
+All automated tests run cleanly offline using synthetic data and mocked Ollama/Groq responses—no Ollama installation or live Groq key is required:
+
 ```powershell
 .\.venv\Scripts\python -m pytest -v
 ```
 
 ---
 
-## Known Limitations
+## Troubleshooting
 
-- **DOCX-to-PDF Fidelity**: When LibreOffice (`soffice`) is not installed on the workstation, PDF output is rendered locally via ReportLab from the same `ReportDocumentModel` rather than converting the `.docx` directly. Page numbering and exact pagination may therefore differ slightly between `.docx` (opened in Word) and the ReportLab-rendered `.pdf`.
-- **Single-File CSV Input**: Assumes one CSV file per target report; multi-CSV merging is not enabled unless pre-combined.
-- **No Independent Row-Loss Oracle**: Completeness checks reconcile every record present in the supplied CSV file; detecting records omitted *before* the CSV was exported requires an external manifest.
-- **No Official Certification Claim**: Generated documents follow PKCERT structural conventions for operational efficiency and do not imply official PKCERT sign-off unless formally issued by PKCERT.
->>>>>>> 1098011 (Initial commit)
+- **"Ollama service is not reachable at http://127.0.0.1:11434"**: Ensure Ollama is installed and running (`ollama serve`).
+- **"Model '<tag>' is not installed"**: Run `ollama pull <tag>` or update `OLLAMA_MODEL` in `.env` / `Advanced & Ollama Settings` tab to match an installed tag (`ollama list`).
+- **"Remote Ollama host '...' is blocked"**: Keep `OLLAMA_BASE_URL` on loopback (`127.0.0.1` or `localhost`).
+- **"Groq authentication failed" / "HTTP 404"**: Verify `GROQ_API_KEY` in `.env` and ensure `privacy.groq.model` in `config/settings.json` lists an enabled model on your Groq account.
+- **"Cannot write '...' because it is currently open"**: Close the file in WPS Writer / PDF viewer or keep collision handling on **Auto-increment (`_v2`, `_v3`)**.
+
+---
+
+## Git & Security Hygiene
+
+`.gitignore` excludes `.env`, `.env.*` (except `.env.example`), `.venv/`, `input/*`, `output/*`, `*.docx`, `*.pdf`, `config/*.local.json`, and model weight files (`*.gguf`, `*.bin`, `*.safetensors`, `models/`). Always verify `git status` before committing so no confidential CSVs, reports, or keys are staged.

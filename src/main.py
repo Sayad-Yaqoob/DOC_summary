@@ -15,6 +15,8 @@ if __package__ is None or __package__ == "":
 
 from pydantic import BaseModel, Field
 
+from src.ai.base_provider import AIProviderError, AIReportRequest, ProviderType
+from src.ai.provider_manager import ProviderManager
 from src.analyzer import analyze_findings, sort_findings
 from src.chart_generator import generate_severity_chart
 from src.csv_reader import read_assessment_csv
@@ -25,13 +27,11 @@ from src.data_models import (
     ValidationResult,
 )
 from src.docx_generator import generate_docx
-from src.groq_narrator import (
-    GroqIntegrationError,
-    GroqNarrativeResult,
-    check_groq_configuration,
-    generate_groq_narratives,
+from src.integrity_checker import (
+    DocumentVerificationResult,
+    verify_completeness,
+    verify_generated_documents,
 )
-from src.integrity_checker import verify_completeness
 from src.pdf_generator import PdfGenerationResult, generate_pdf
 from src.privacy_guard import (
     assert_local_only_compliant,
@@ -50,6 +50,7 @@ class PipelineResult(BaseModel):
     """Structured summary returned by the local report generation pipeline."""
 
     success: bool
+    provider_used: ProviderType = "deterministic"
     generation_mode: str = "Deterministic Local-Only"
     groq_fallback_notices: list[str] = Field(default_factory=list)
     docx_path: Optional[str] = None
@@ -58,6 +59,7 @@ class PipelineResult(BaseModel):
     validation: ValidationResult
     statistics: AnalysisStatistics
     completeness: Optional[CompletenessReport] = None
+    document_verification: Optional[DocumentVerificationResult] = None
     error_message: Optional[str] = None
 
 
@@ -142,9 +144,13 @@ def run_pipeline(
     output_filename: Optional[str] = None,
     collision_policy: Optional[str] = None,
     project_root: Optional[Path] = None,
+    provider: Optional[ProviderType] = None,
     use_groq: bool = False,
     groq_privacy_consent: bool = False,
     groq_client_factory: Optional[Callable[..., Any]] = None,
+    ollama_base_url: Optional[str] = None,
+    ollama_model: Optional[str] = None,
+    ollama_http_factory: Optional[Callable[..., Any]] = None,
     progress_callback: Optional[ProgressCallback] = None,
 ) -> PipelineResult:
     """Execute the full CSV -> validation -> analysis -> narrative -> DOCX/PDF -> integrity pipeline."""
@@ -209,17 +215,27 @@ def run_pipeline(
                 ),
             )
 
-    _emit_progress(progress_callback, 4, "Generating report content...")
-    groq_narratives: Optional[GroqNarrativeResult] = None
-    if use_groq:
-        groq_narratives = generate_groq_narratives(
-            project_root=root,
-            settings=settings,
+    selected_provider: ProviderType = provider or ("groq" if use_groq else "deterministic")
+
+    _emit_progress(progress_callback, 4, "Preparing report content...")
+    manager = ProviderManager(
+        project_root=root,
+        settings=settings,
+        ollama_base_url=ollama_base_url,
+        ollama_model=ollama_model,
+        ollama_http_factory=ollama_http_factory,
+        groq_client_factory=groq_client_factory,
+    )
+    ai_content = manager.generate_content(
+        selected_provider,
+        AIReportRequest(
+            metadata=meta,
             sorted_findings=sorted_findings,
             stats=stats,
+            recommendations=recommendations,
             privacy_consent_confirmed=groq_privacy_consent,
-            client_factory=groq_client_factory,
-        )
+        ),
+    )
 
     model = build_report_model(
         metadata=meta,
@@ -228,7 +244,7 @@ def run_pipeline(
         recommendations=recommendations,
         validation=validation,
         settings=settings,
-        groq_narratives=groq_narratives,
+        ai_content=ai_content,
     )
 
     logo_path = resolve_logo_path(settings, root)
@@ -246,7 +262,7 @@ def run_pipeline(
                     min_findings_for_chart=min_chart_findings,
                 )
 
-            _emit_progress(progress_callback, 5, "Creating DOCX...")
+            _emit_progress(progress_callback, 5, "Generating DOCX...")
             generated_docx = generate_docx(
                 model=model,
                 output_path=docx_path,
@@ -261,7 +277,7 @@ def run_pipeline(
             ):
                 raise RuntimeError("Internal report model mismatch detected during generation.")
 
-            _emit_progress(progress_callback, 6, "Creating PDF...")
+            _emit_progress(progress_callback, 6, "Generating PDF...")
             pdf_res = generate_pdf(
                 model=model,
                 docx_path=generated_docx,
@@ -275,6 +291,7 @@ def run_pipeline(
         locked_name = Path(exc.filename).name if exc.filename else "output file"
         return PipelineResult(
             success=False,
+            provider_used=ai_content.provider_used,
             generation_mode=model.generation_mode,
             validation=validation,
             statistics=stats,
@@ -284,7 +301,7 @@ def run_pipeline(
             ),
         )
 
-    _emit_progress(progress_callback, 7, "Verifying report integrity...")
+    _emit_progress(progress_callback, 7, "Verifying document integrity...")
     completeness = verify_completeness(
         csv_result=csv_result,
         validation=validation,
@@ -297,45 +314,48 @@ def run_pipeline(
     if not completeness.passed:
         return PipelineResult(
             success=False,
+            provider_used=ai_content.provider_used,
             generation_mode=model.generation_mode,
-            groq_fallback_notices=groq_narratives.fallback_notices if groq_narratives else [],
+            groq_fallback_notices=ai_content.fallback_notices,
             validation=validation,
             statistics=stats,
             completeness=completeness,
             error_message="Completeness verification failed; refusing to report success.",
         )
 
-    if not generated_docx.is_file() or generated_docx.stat().st_size == 0:
+    doc_verification = verify_generated_documents(
+        docx_path=generated_docx,
+        pdf_path=pdf_res.pdf_path if (pdf_res.generated and pdf_res.pdf_path) else None,
+        model=model,
+        expected_findings=sorted_findings,
+    )
+    if not doc_verification.passed:
         return PipelineResult(
             success=False,
+            provider_used=ai_content.provider_used,
             generation_mode=model.generation_mode,
+            groq_fallback_notices=ai_content.fallback_notices,
             validation=validation,
             statistics=stats,
             completeness=completeness,
-            error_message="Generated DOCX output file is missing or empty.",
-        )
-    if pdf_res.generated and (not pdf_res.pdf_path or not Path(pdf_res.pdf_path).is_file() or Path(pdf_res.pdf_path).stat().st_size == 0):
-        return PipelineResult(
-            success=False,
-            generation_mode=model.generation_mode,
-            validation=validation,
-            statistics=stats,
-            completeness=completeness,
-            error_message="Generated PDF output file is missing or empty.",
+            document_verification=doc_verification,
+            error_message="Document integrity verification failed: " + "; ".join(doc_verification.errors),
         )
 
-    fallback_notices = groq_narratives.fallback_notices if groq_narratives else []
+    fallback_notices = ai_content.fallback_notices
 
     # Save privacy-safe validation & completeness summary JSON locally
     summary_payload = {
         "input_file": csv_result.file_name,
         "encoding_used": csv_result.encoding_used,
         "had_bom": csv_result.had_bom,
+        "provider_used": ai_content.provider_used,
         "generation_mode": model.generation_mode,
         "groq_fallback_notices": fallback_notices,
         "validation": validation.model_dump(),
         "statistics": stats.model_dump(exclude={"highest_severity_findings"}),
         "completeness": completeness.model_dump(),
+        "document_verification": doc_verification.model_dump(),
         "outputs": {
             "docx": str(generated_docx),
             "pdf_generated": pdf_res.generated,
@@ -348,6 +368,7 @@ def run_pipeline(
 
     return PipelineResult(
         success=True,
+        provider_used=ai_content.provider_used,
         generation_mode=model.generation_mode,
         groq_fallback_notices=fallback_notices,
         docx_path=str(generated_docx),
@@ -356,6 +377,7 @@ def run_pipeline(
         validation=validation,
         statistics=stats,
         completeness=completeness,
+        document_verification=doc_verification,
     )
 
 
@@ -432,9 +454,25 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         help="Interactively prompt for CSV path and assessment metadata.",
     )
     parser.add_argument(
+        "--provider",
+        choices=["deterministic", "ollama", "groq"],
+        default=None,
+        help="AI provider mode: deterministic (no AI), ollama (local), or groq (cloud aggregate-only).",
+    )
+    parser.add_argument(
+        "--ollama-url",
+        default=None,
+        help="Local Ollama base URL (loopback only, default: http://127.0.0.1:11434).",
+    )
+    parser.add_argument(
+        "--ollama-model",
+        default=None,
+        help="Ollama model tag installed locally (e.g., llama3.2).",
+    )
+    parser.add_argument(
         "--use-groq",
         action="store_true",
-        help="Enable optional Groq-assisted narrative generation (requires GROQ_API_KEY in .env and privacy consent).",
+        help="Shortcut for --provider groq (requires GROQ_API_KEY in .env and privacy consent).",
     )
     parser.add_argument(
         "--groq-consent",
@@ -470,19 +508,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     else:
         metadata = load_metadata(args.metadata)
 
-    use_groq = bool(args.use_groq)
+    selected_provider: ProviderType = args.provider or ("groq" if args.use_groq else "deterministic")
     groq_consent = bool(args.groq_consent)
 
-    if use_groq and not groq_consent:
+    if selected_provider == "groq" and not groq_consent:
         root = Path(__file__).resolve().parent.parent
         settings = load_settings(args.settings if Path(args.settings).is_absolute() else root / args.settings)
-        cfg_status = check_groq_configuration(root, settings)
+        cfg_status = ProviderManager(root, settings).check_provider("groq")
         if not cfg_status.configured:
             print(f"Groq Configuration Error: {cfg_status.status_message}", file=sys.stderr)
             return 1
-        print("\n" + build_privacy_disclosure_text() + "\n")
+        print("\n" + build_privacy_disclosure_text("groq") + "\n")
         if sys.stdin.isatty():
-            ans = input("Do you explicitly consent to send these scoped categories to Groq? [y/N]: ").strip().lower()
+            ans = input("Do you explicitly consent to send these approved aggregate statistics to Groq? [y/N]: ").strip().lower()
             groq_consent = ans in ("y", "yes")
         if not groq_consent:
             print("Cancelled: Groq transmission was not confirmed.", file=sys.stderr)
@@ -500,18 +538,20 @@ def main(argv: Optional[list[str]] = None) -> int:
                 overwrite=args.overwrite,
                 output_filename=args.output_name,
                 collision_policy=args.collision_policy,
-                use_groq=use_groq,
+                provider=selected_provider,
                 groq_privacy_consent=groq_consent,
+                ollama_base_url=args.ollama_url,
+                ollama_model=args.ollama_model,
             )
             break
-        except GroqIntegrationError as exc:
-            print(f"\nGroq Error: {exc}", file=sys.stderr)
+        except AIProviderError as exc:
+            print(f"\nProvider Error ({selected_provider}): {exc}", file=sys.stderr)
             if sys.stdin.isatty():
-                choice = input("Choose [r] Retry Groq, [l] Continue with Deterministic Local-Only mode, or [a] Abort: ").strip().lower()
+                choice = input("Choose [r] Retry, [d] Switch to Deterministic Local-Only, or [a] Abort: ").strip().lower()
                 if choice == "r":
                     continue
-                if choice == "l":
-                    use_groq = False
+                if choice == "d":
+                    selected_provider = "deterministic"
                     groq_consent = False
                     continue
             return 1

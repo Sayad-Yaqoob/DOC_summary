@@ -67,9 +67,30 @@ def _set_table_borders(table, border_color: str = "CBD5E1") -> None:
 def _set_fixed_layout(table, col_widths_inches: list[float]) -> None:
     table.autofit = False
     tblPr = table._tbl.tblPr
-    tblLayout = OxmlElement("w:tblLayout")
+
+    total_dxa = sum(int(round(w * 1440)) for w in col_widths_inches)
+    tblW = tblPr.find(qn("w:tblW"))
+    if tblW is None:
+        tblW = OxmlElement("w:tblW")
+        tblPr.append(tblW)
+    tblW.set(qn("w:w"), str(total_dxa))
+    tblW.set(qn("w:type"), "dxa")
+
+    tblLayout = tblPr.find(qn("w:tblLayout"))
+    if tblLayout is None:
+        tblLayout = OxmlElement("w:tblLayout")
+        tblPr.append(tblLayout)
     tblLayout.set(qn("w:type"), "fixed")
-    tblPr.append(tblLayout)
+
+    # Sync <w:tblGrid><w:gridCol> widths so WPS Writer & Word honor exact fixed column widths
+    tblGrid = table._tbl.tblGrid
+    if tblGrid is not None:
+        for child in list(tblGrid):
+            tblGrid.remove(child)
+        for width_in in col_widths_inches:
+            gridCol = OxmlElement("w:gridCol")
+            gridCol.set(qn("w:w"), str(int(round(width_in * 1440))))
+            tblGrid.append(gridCol)
 
     for row in table.rows:
         for idx, width_in in enumerate(col_widths_inches):
@@ -80,7 +101,7 @@ def _set_fixed_layout(table, col_widths_inches: list[float]) -> None:
             if tcW is None:
                 tcW = OxmlElement("w:tcW")
                 tcPr.append(tcW)
-            tcW.set(qn("w:w"), str(int(width_in * 1440)))
+            tcW.set(qn("w:w"), str(int(round(width_in * 1440))))
             tcW.set(qn("w:type"), "dxa")
 
 
@@ -511,6 +532,10 @@ def generate_docx(
                 _populate_cell(row.cells[0], k, bold=True, font_size=8.8)
                 _populate_cell(row.cells[1], v, bold=False, font_size=8.8)
             _set_fixed_layout(meta_tbl, [1.45, 4.82])
+
+            if entry.contextual_note:
+                _add_section_heading(doc, "Contextual Note", level=3)
+                _add_body_paragraph(doc, entry.contextual_note, space_after=4, font_size=9.5)
 
             _add_section_heading(doc, "Impact", level=3)
             _add_body_paragraph(doc, entry.impact, space_after=4, font_size=9.5)

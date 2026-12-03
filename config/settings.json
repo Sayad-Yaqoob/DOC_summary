@@ -29,6 +29,16 @@
       "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe"
     ]
   },
+  "ai": {
+    "default_provider": "deterministic",
+    "ollama": {
+      "base_url": "http://127.0.0.1:11434",
+      "model": "llama3.2",
+      "temperature": 0.2,
+      "timeout_seconds": 60,
+      "allow_remote_host": false
+    }
+  },
   "privacy": {
     "local_only": true,
     "log_sensitive_fields": false,

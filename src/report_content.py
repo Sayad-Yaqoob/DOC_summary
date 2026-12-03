@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Optional
 from pydantic import BaseModel, Field
 
+from src.ai.base_provider import AIReportContent
 from src.data_models import (
     DEFAULT_PLACEHOLDER,
     AnalysisStatistics,
@@ -30,6 +31,7 @@ class DetailedFindingSection(BaseModel):
     cvss_v3: str
     cwe: str
     cve: str
+    contextual_note: Optional[str] = None
     impact: str
     remediation: str
     technical_evidence: list[tuple[str, str]] = Field(default_factory=list)
@@ -176,6 +178,7 @@ def build_report_model(
     validation: ValidationResult,
     settings: dict[str, Any],
     groq_narratives: Optional[GroqNarrativeResult] = None,
+    ai_content: Optional[AIReportContent] = None,
 ) -> ReportDocumentModel:
     """Assemble the complete PKCERT report model from verified data."""
     org = settings.get("organization", {})
@@ -307,6 +310,12 @@ def build_report_model(
                     (f"Additional Field ({strip_xml_control_chars(extra_col)})", strip_xml_control_chars(extra_val.strip()))  # type: ignore[union-attr]
                 )
 
+        ctx_note = (
+            ai_content.finding_contextual_notes.get(num)
+            if ai_content is not None
+            else None
+        )
+
         detailed_sections.append(
             DetailedFindingSection(
                 heading=f"3.{num} {clean_prose_text(finding.display_name) or finding.display_name} ({target_name}) [{sev_display}]",
@@ -317,6 +326,7 @@ def build_report_model(
                 cvss_v3=strip_xml_control_chars(finding.display_cvss_detailed),
                 cwe=strip_xml_control_chars(clean_display(finding.ref_cwe)),
                 cve=strip_xml_control_chars(clean_display(finding.ref_cve)),
+                contextual_note=ctx_note,
                 impact=clean_prose_text(clean_display(finding.description)) or DEFAULT_PLACEHOLDER,
                 remediation=clean_prose_text(clean_display(finding.solution)) or DEFAULT_PLACEHOLDER,
                 technical_evidence=evidence_items,
@@ -324,10 +334,14 @@ def build_report_model(
         )
 
     exec_paragraphs = _build_executive_summary(metadata, stats, validation)
-    if groq_narratives and groq_narratives.used_groq and groq_narratives.executive_summary_paragraphs:
-        exec_paragraphs = [
-            clean_prose_text(p) for p in groq_narratives.executive_summary_paragraphs if clean_prose_text(p)
-        ]
+    ai_exec = None
+    if ai_content is not None and ai_content.executive_summary_paragraphs:
+        ai_exec = ai_content.executive_summary_paragraphs
+    elif groq_narratives and groq_narratives.used_groq and groq_narratives.executive_summary_paragraphs:
+        ai_exec = groq_narratives.executive_summary_paragraphs
+
+    if ai_exec:
+        exec_paragraphs = [clean_prose_text(p) for p in ai_exec if clean_prose_text(p)]
         if validation.is_incomplete_draft:
             exec_paragraphs.append(
                 f"INCOMPLETE DRAFT NOTICE: {validation.rejected_records_count} structurally malformed CSV record(s) "
@@ -373,11 +387,12 @@ def build_report_model(
         f"Portal: {support_portal}"
     )
 
-    gen_mode = (
-        f"Groq-Assisted Executive Summary ({groq_narratives.model_name}) + Deterministic Report"
-        if (groq_narratives and groq_narratives.used_groq)
-        else "Deterministic Local-Only"
-    )
+    if ai_content is not None:
+        gen_mode = ai_content.mode_label
+    elif groq_narratives and groq_narratives.used_groq:
+        gen_mode = f"Groq-Assisted Executive Summary ({groq_narratives.model_name}) + Deterministic Report"
+    else:
+        gen_mode = "Deterministic Local-Only"
 
     return ReportDocumentModel(
         organization_name=org_name,

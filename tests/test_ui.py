@@ -9,8 +9,9 @@ from tkinter import messagebox
 
 import pytest
 
+from src.ai.base_provider import ProviderStatus, ProviderUnavailableError
 from src.groq_narrator import GroqNetworkError
-from src.main import load_metadata, run_pipeline
+from src.main import run_pipeline
 from src.ui import APP_TITLE, ReportGeneratorApp
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -204,5 +205,60 @@ def test_ui_custom_filename_auto_increment_and_metadata_form(
         _pump_until(root, lambda: not app.is_running)
         assert app.last_result is not None and app.last_result.success is True
         assert Path(app.last_result.docx_path).name == "Supervisor_Review_Report_v2.docx"
+    finally:
+        root.destroy()
+
+
+def test_ui_ollama_test_connection_and_explicit_provider_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(messagebox, "showinfo", lambda *a, **kw: None)
+    monkeypatch.setattr(messagebox, "showwarning", lambda *a, **kw: None)
+    root = tk.Tk()
+    root.withdraw()
+
+    def _mock_checker(provider, **kwargs):
+        return ProviderStatus(
+            provider=provider,
+            available=True,
+            configured=True,
+            model="llama3.2:latest",
+            endpoint_or_mode="http://127.0.0.1:11434",
+            requires_consent=False,
+            is_local=True,
+            status_message="Connected to local Ollama (http://127.0.0.1:11434); detected model 'llama3.2:latest'.",
+        )
+
+    calls: list[str] = []
+
+    def _mock_runner(**kwargs):
+        prov = kwargs.get("provider", "deterministic")
+        calls.append(prov)
+        if prov == "ollama":
+            raise ProviderUnavailableError("Ollama service not running.")
+        return run_pipeline(**kwargs)
+
+    try:
+        app = ReportGeneratorApp(
+            root,
+            project_root=PROJECT_ROOT,
+            pipeline_runner=_mock_runner,
+            provider_checker=_mock_checker,
+        )
+        app.provider_var.set("ollama")
+        app.on_test_connection_clicked()
+        _pump_until(root, lambda: "llama3.2:latest" in app.api_status_var.get())
+
+        # Now run generation where Ollama fails -> user explicitly chooses Deterministic ('local')
+        monkeypatch.setattr(app, "_ask_groq_recovery_dialog", lambda msg, **kw: "local")
+        app.csv_var.set(str(FIXTURES_DIR / "synthetic_xss_single.csv"))
+        app.output_dir_var.set(str(tmp_path / "ui_oll"))
+        app.on_generate_clicked()
+        _pump_until(root, lambda: not app.is_running and app.last_result is not None)
+
+        assert calls == ["ollama", "deterministic"]
+        assert app.provider_var.get() == "deterministic"
+        assert app.last_result is not None and app.last_result.success is True
     finally:
         root.destroy()
