@@ -246,6 +246,15 @@ class ReportGeneratorApp:
         self.root.geometry("880x780")
         self.root.minsize(780, 680)
         self.root.configure(bg=BG_LIGHT)
+        try:
+            logo_file = resolve_resource_path("assets/logo.png", runtime_root=self.project_root)
+            if not logo_file.is_file():
+                logo_file = resolve_resource_path("logo.png", runtime_root=self.project_root)
+            if logo_file.is_file():
+                self._icon_image = tk.PhotoImage(file=str(logo_file))
+                self.root.iconphoto(True, self._icon_image)
+        except Exception:
+            pass
 
         style = ttk.Style()
         try:

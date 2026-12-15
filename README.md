@@ -87,15 +87,28 @@ Post-Generation Document & Integrity Verification
 ├── .env.example
 ├── .gitignore
 ├── build_exe.ps1                 # Build standalone Windows .exe via PyInstaller
+├── install.bat                   # One-click Windows installer (double-click after git clone)
+├── install.ps1                   # PowerShell installer (builds & creates Desktop/Start Menu shortcuts)
 ├── logo.png
 ├── PKCERT_Report_Generator.spec  # PyInstaller bundle specification
 ├── requirements.txt
+├── uninstall.bat                 # Cleanly removes installed app & shortcuts
+├── uninstall.ps1
 └── README.md
 ```
 
 ---
 
 ## Installation
+
+### Option A: One-Click Windows Install (Recommended after `git clone`)
+
+1. Ensure Python 3.11+ (e.g., Python 3.12) is installed.
+2. Double-click **`install.bat`** (or run `.\install.ps1` in PowerShell).
+   This automatically creates `.venv`, installs dependencies, builds **`PKCERT Report Generator.exe`** in the repository root, installs the application to `%LOCALAPPDATA%\Programs\PKCERT Report Generator\`, and adds **Desktop** and **Start Menu** shortcuts named **PKCERT Report Generator**.
+3. Launch **PKCERT Report Generator** from your Desktop, Start Menu, or directly via `PKCERT Report Generator.exe` in this folder. *(Run `uninstall.bat` anytime to remove the installed copy and shortcuts.)*
+
+### Option B: Manual Virtual Environment Setup
 
 1. Create and activate a Python virtual environment (Python 3.11+ recommended):
    ```powershell
@@ -168,9 +181,9 @@ Follow the 4 stages in the window:
 
 ### Standalone Windows Executable (`.exe`)
 
-Double-click `dist\PKCERT_Report_Generator.exe` to launch the Desktop UI directly with no Python installation required. Generated reports default to an `output\` folder alongside the executable (or any output directory chosen in Stage 1), and optional `.env` / `config\settings.json` overrides placed next to the `.exe` are picked up automatically.
+Double-click **`PKCERT Report Generator.exe`** in the repository root (or launch **PKCERT Report Generator** from your Desktop / Start Menu after running `install.bat`). No Python installation is needed once built. Generated reports default to an `output\` folder alongside the executable (or any output directory chosen in Stage 1), and optional `.env` / `config\settings.json` overrides placed next to the `.exe` are picked up automatically.
 
-To rebuild the `.exe`:
+To rebuild `PKCERT Report Generator.exe`:
 ```powershell
 .\build_exe.ps1
 ```

@@ -60,7 +60,7 @@ exe = EXE(
     a.zipfiles,
     a.datas,
     [],
-    name="PKCERT_Report_Generator",
+    name="PKCERT Report Generator",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
