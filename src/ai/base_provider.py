@@ -65,6 +65,7 @@ class ProviderStatus(BaseModel):
     is_local: bool
     status_message: str
     guidance: Optional[str] = None
+    available_models: list[str] = Field(default_factory=list)
 
 
 class AIReportRequest(BaseModel):

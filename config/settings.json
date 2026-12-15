@@ -33,7 +33,14 @@
     "default_provider": "deterministic",
     "ollama": {
       "base_url": "http://127.0.0.1:11434",
-      "model": "llama3.2",
+      "model": "auto",
+      "preferred_models": [
+        "llama3.1:8b",
+        "llama3.2",
+        "llama3.1",
+        "qwen2.5:7b",
+        "mistral"
+      ],
       "temperature": 0.2,
       "timeout_seconds": 60,
       "allow_remote_host": false

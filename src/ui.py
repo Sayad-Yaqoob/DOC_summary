@@ -22,6 +22,16 @@ from src.ai.privacy_policy import build_privacy_disclosure_text
 from src.ai.provider_manager import ProviderManager
 from src.data_models import AssessmentMetadata
 from src.main import PipelineResult, load_metadata, load_settings, run_pipeline
+from src.paths import get_runtime_root, resolve_resource_path
+
+DEFAULT_OLLAMA_MODEL_CHOICES: tuple[str, ...] = (
+    "auto",
+    "llama3.1:8b",
+    "llama3.2",
+    "llama3.1",
+    "qwen2.5:7b",
+    "mistral",
+)
 
 APP_TITLE = "PKCERT Cybersecurity Assessment Report Generator"
 PKCERT_GREEN = "#1B4332"
@@ -117,13 +127,14 @@ class ReportGeneratorApp:
         provider_checker: Optional[Callable[..., ProviderStatus]] = None,
     ) -> None:
         self.root = root
-        self.project_root = project_root or Path(__file__).resolve().parent.parent
+        self.project_root = project_root or get_runtime_root()
         self.pipeline_runner = pipeline_runner
         self.path_opener = path_opener
         self.provider_checker = provider_checker
-        self.settings_path = self.project_root / "config" / "settings.json"
+        self.settings_path = resolve_resource_path("config/settings.json", runtime_root=self.project_root)
 
         self.event_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self.model_refresh_queue: queue.Queue[list[str]] = queue.Queue()
         self.worker_thread: Optional[threading.Thread] = None
         self.is_running = False
         self.last_result: Optional[PipelineResult] = None
@@ -146,13 +157,17 @@ class ReportGeneratorApp:
         self.provider_var = tk.StringVar(value="deterministic")
         self.use_groq_var = tk.BooleanVar(value=False)
         self.ollama_url_var = tk.StringVar(value=str(ollama_cfg.get("base_url", "http://127.0.0.1:11434")))
-        self.ollama_model_var = tk.StringVar(value=str(ollama_cfg.get("model", "llama3.2")))
+        self.ollama_model_var = tk.StringVar(value=str(ollama_cfg.get("model", "auto")))
+        self.ollama_model_choices: list[str] = list(DEFAULT_OLLAMA_MODEL_CHOICES)
+        if self.ollama_model_var.get().strip() and self.ollama_model_var.get().strip() not in self.ollama_model_choices:
+            self.ollama_model_choices.insert(1, self.ollama_model_var.get().strip())
         self.provider_desc_var = tk.StringVar(value=PROVIDER_DESCRIPTIONS["deterministic"])
         self.api_status_var = tk.StringVar()
 
         # Stage 3 vars
         self.output_filename_var = tk.StringVar()
         self.collision_label_var = tk.StringVar(value=COLLISION_REVERSE["auto_increment"])
+        self.docx_enabled_var = tk.BooleanVar(value=True)
         self.pdf_enabled_var = tk.BooleanVar(value=True)
         self.overwrite_var = tk.BooleanVar(value=False)
         self.allow_draft_var = tk.BooleanVar(value=False)
@@ -331,8 +346,30 @@ class ReportGeneratorApp:
             row=1, column=0, columnspan=2, sticky="w", pady=(0, 4)
         )
 
+        ollama_row = ttk.Frame(s2)
+        ollama_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        ttk.Label(ollama_row, text="Ollama Model:").pack(side="left", padx=(0, 6))
+        self.ollama_model_combo = ttk.Combobox(
+            ollama_row,
+            textvariable=self.ollama_model_var,
+            values=self.ollama_model_choices,
+            width=26,
+        )
+        self.ollama_model_combo.pack(side="left", padx=(0, 8))
+        _Tooltip(
+            self.ollama_model_combo,
+            "Select 'auto' to pick an installed local model, choose a tag (e.g. llama3.1:8b), or type any installed Ollama tag.",
+        )
+        self.refresh_models_btn = ttk.Button(
+            ollama_row,
+            text="Refresh Models",
+            command=self.on_refresh_ollama_models_clicked,
+        )
+        self.refresh_models_btn.pack(side="left")
+        _Tooltip(self.refresh_models_btn, "Query local Ollama (/api/tags) and populate installed models.")
+
         status_row = ttk.Frame(s2)
-        status_row.grid(row=2, column=0, columnspan=2, sticky="ew")
+        status_row.grid(row=3, column=0, columnspan=2, sticky="ew")
         status_row.columnconfigure(0, weight=1)
         ttk.Label(status_row, textvariable=self.api_status_var, foreground=TEXT_MUTED, wraplength=640).grid(row=0, column=0, sticky="w")
         test_btn = ttk.Button(status_row, text="Test Connection", command=self.on_test_connection_clicked)
@@ -362,7 +399,8 @@ class ReportGeneratorApp:
 
         fmt_row = ttk.Frame(s3)
         fmt_row.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
-        ttk.Label(fmt_row, text="Formats: Editable DOCX (WPS/Word)  +").pack(side="left", padx=(0, 6))
+        ttk.Label(fmt_row, text="Output Formats:").pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(fmt_row, text="Editable DOCX (Word / WPS)", variable=self.docx_enabled_var).pack(side="left", padx=(0, 14))
         ttk.Checkbutton(fmt_row, text="Local PDF (ReportLab)", variable=self.pdf_enabled_var).pack(side="left", padx=(0, 16))
         ttk.Checkbutton(fmt_row, text="Overwrite existing files", variable=self.overwrite_var).pack(side="left")
 
@@ -461,10 +499,15 @@ class ReportGeneratorApp:
         ttk.Label(adv_ollama, text="Ollama Base URL:").grid(row=0, column=0, sticky="w", pady=4)
         ttk.Entry(adv_ollama, textvariable=self.ollama_url_var).grid(row=0, column=1, sticky="ew", padx=8, pady=4)
         ttk.Label(adv_ollama, text="Ollama Model Tag:").grid(row=1, column=0, sticky="w", pady=4)
-        ttk.Entry(adv_ollama, textvariable=self.ollama_model_var).grid(row=1, column=1, sticky="ew", padx=8, pady=4)
+        self.adv_ollama_model_combo = ttk.Combobox(
+            adv_ollama,
+            textvariable=self.ollama_model_var,
+            values=self.ollama_model_choices,
+        )
+        self.adv_ollama_model_combo.grid(row=1, column=1, sticky="ew", padx=8, pady=4)
         ttk.Label(
             adv_ollama,
-            text="Remote Ollama hosts are blocked by default. Ensure `ollama serve` is running locally and the model is pulled (`ollama pull <model>`).",
+            text="Remote Ollama hosts are blocked by default. Ensure `ollama serve` is running locally and select 'auto' or an installed model tag (e.g., llama3.1:8b, llama3.2).",
             foreground=TEXT_MUTED,
             wraplength=760,
         ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
@@ -483,17 +526,104 @@ class ReportGeneratorApp:
             return val  # type: ignore[return-value]
         return "deterministic"
 
+    def _update_ollama_model_choices(self, installed_models: list[str]) -> None:
+        merged: list[str] = ["auto"]
+        for m in installed_models:
+            if m and m not in merged:
+                merged.append(m)
+        for preset in DEFAULT_OLLAMA_MODEL_CHOICES:
+            if preset not in merged:
+                merged.append(preset)
+        self.ollama_model_choices = merged
+        if hasattr(self, "ollama_model_combo"):
+            self.ollama_model_combo["values"] = merged
+        if hasattr(self, "adv_ollama_model_combo"):
+            self.adv_ollama_model_combo["values"] = merged
+
     def _on_provider_changed(self) -> None:
         provider = self._selected_provider()
         self.provider_desc_var.set(PROVIDER_DESCRIPTIONS[provider])
+        if hasattr(self, "ollama_model_combo"):
+            state = "normal" if provider == "ollama" else "disabled"
+            self.ollama_model_combo.config(state=state)
+        if hasattr(self, "refresh_models_btn"):
+            self.refresh_models_btn.config(state="normal" if provider == "ollama" else "disabled")
         self.refresh_api_status()
+        if provider == "ollama" and self.provider_checker is None:
+            self._refresh_ollama_models_async()
         if not self.is_running:
             if provider == "deterministic":
                 self.stage_var.set("Ready (Deterministic Python — zero AI, zero network calls)")
             elif provider == "ollama":
-                self.stage_var.set("Ready (Ollama Local AI — click 'Test Connection' to verify service & model)")
+                self.stage_var.set("Ready (Ollama Local AI — select model or 'auto', then click 'Test Connection')")
             else:
                 self.stage_var.set("Ready (Groq Cloud AI — aggregate-only Executive Summary; consent required)")
+
+    def _refresh_ollama_models_async(self) -> None:
+        url = self.ollama_url_var.get().strip() or None
+
+        def _worker() -> None:
+            try:
+                settings = load_settings(self.settings_path)
+                mgr = ProviderManager(
+                    project_root=self.project_root,
+                    settings=settings,
+                    ollama_base_url=url,
+                    ollama_model="auto",
+                )
+                st = mgr.check_provider("ollama")
+                self.model_refresh_queue.put(list(st.available_models))
+            except Exception:
+                self.model_refresh_queue.put([])
+
+        threading.Thread(target=_worker, daemon=True).start()
+        self.root.after(100, self._poll_model_refresh)
+
+    def _poll_model_refresh(self) -> None:
+        try:
+            models = self.model_refresh_queue.get_nowait()
+        except queue.Empty:
+            self.root.after(100, self._poll_model_refresh)
+            return
+        if models:
+            self._update_ollama_model_choices(models)
+            if self._selected_provider() == "ollama":
+                self.api_status_var.set(
+                    f"Ollama Local Models Detected: {', '.join(models)} (active selection: {self.ollama_model_var.get().strip() or 'auto'})"
+                )
+
+    def on_refresh_ollama_models_clicked(self) -> None:
+        if self.is_running:
+            return
+        self.api_status_var.set("Querying local Ollama for installed models...")
+        url = self.ollama_url_var.get().strip() or None
+        mdl = self.ollama_model_var.get().strip() or "auto"
+
+        def _worker() -> None:
+            try:
+                settings = load_settings(self.settings_path)
+                if self.provider_checker is not None:
+                    st = self.provider_checker(
+                        "ollama",
+                        project_root=self.project_root,
+                        settings=settings,
+                        ollama_base_url=url,
+                        ollama_model=mdl,
+                    )
+                else:
+                    mgr = ProviderManager(
+                        project_root=self.project_root,
+                        settings=settings,
+                        ollama_base_url=url,
+                        ollama_model=mdl,
+                    )
+                    st = mgr.check_provider("ollama")
+                self.event_queue.put(("models_list", st))
+            except Exception as exc:
+                self.event_queue.put(("conn_err", f"{type(exc).__name__}: {exc}"))
+
+        threading.Thread(target=_worker, daemon=True).start()
+        self.root.after(80, self._poll_conn_test)
 
     def _check_provider_sync(self, provider: ProviderType) -> ProviderStatus:
         settings = load_settings(self.settings_path)
@@ -516,11 +646,16 @@ class ReportGeneratorApp:
     def refresh_api_status(self) -> None:
         """Non-blocking status check for deterministic/groq, safe local summary for ollama."""
         provider = self._selected_provider()
+        if hasattr(self, "ollama_model_combo"):
+            self.ollama_model_combo.config(state="normal" if provider == "ollama" else "disabled")
+        if hasattr(self, "refresh_models_btn"):
+            self.refresh_models_btn.config(state="normal" if provider == "ollama" else "disabled")
         if provider == "ollama":
             url = self.ollama_url_var.get().strip() or "http://127.0.0.1:11434"
-            mdl = self.ollama_model_var.get().strip() or "llama3.2"
+            mdl = self.ollama_model_var.get().strip() or "auto"
+            mdl_note = "auto (picks installed local model)" if mdl.lower() == "auto" else mdl
             self.api_status_var.set(
-                f"Ollama Config: {url} | Model: {mdl} (click 'Test Connection' to verify local service)"
+                f"Ollama Config: {url} | Model: {mdl_note} (click 'Refresh Models' or 'Test Connection')"
             )
             return
         status = self._check_provider_sync(provider)
@@ -567,12 +702,26 @@ class ReportGeneratorApp:
                 kind, payload = self.event_queue.get_nowait()
                 if kind == "conn_test":
                     st: ProviderStatus = payload
+                    if st.available_models:
+                        self._update_ollama_model_choices(st.available_models)
                     msg = st.status_message + (f" — {st.guidance}" if st.guidance else "")
                     self.api_status_var.set(f"{st.provider.title()} Status: {msg}")
                     if st.available:
                         messagebox.showinfo("Connection Check Passed", msg, parent=self.root)
                     else:
                         messagebox.showwarning("Provider Not Ready", msg, parent=self.root)
+                    return
+                if kind == "models_list":
+                    st = payload
+                    if st.available_models:
+                        self._update_ollama_model_choices(st.available_models)
+                        self.api_status_var.set(
+                            f"Detected Ollama models: {', '.join(st.available_models)}"
+                        )
+                    else:
+                        msg = st.status_message + (f" — {st.guidance}" if st.guidance else "")
+                        self.api_status_var.set(f"Ollama Status: {msg}")
+                        messagebox.showwarning("Ollama Models", msg, parent=self.root)
                     return
                 if kind == "conn_err":
                     self.api_status_var.set(f"Connection test failed: {payload}")
@@ -677,6 +826,14 @@ class ReportGeneratorApp:
             messagebox.showerror("Invalid Output Directory", "Selected output path is a file, not a directory.", parent=self.root)
             return
 
+        if not self.docx_enabled_var.get() and not self.pdf_enabled_var.get():
+            messagebox.showerror(
+                "No Output Format Selected",
+                "Please select at least one output format (Editable DOCX and/or Local PDF).",
+                parent=self.root,
+            )
+            return
+
         meta_raw = self.metadata_var.get().strip()
         try:
             if meta_raw and not self._metadata_form_dirty:
@@ -738,7 +895,15 @@ class ReportGeneratorApp:
         custom_name = self.output_filename_var.get().strip() or None
         selected_policy = COLLISION_LABELS.get(self.collision_label_var.get(), "auto_increment")
         effective_policy = "overwrite" if overwrite else selected_policy
-        pdf_backend = "reportlab" if self.pdf_enabled_var.get() else "none"
+        want_docx = bool(self.docx_enabled_var.get())
+        want_pdf = bool(self.pdf_enabled_var.get())
+        if want_docx and want_pdf:
+            output_format = "both"
+        elif want_docx:
+            output_format = "docx"
+        else:
+            output_format = "pdf"
+        pdf_backend = "reportlab" if want_pdf else "none"
         ollama_url = self.ollama_url_var.get().strip() or None
         ollama_model = self.ollama_model_var.get().strip() or None
 
@@ -753,6 +918,7 @@ class ReportGeneratorApp:
                     output_dir=output_dir,
                     settings_path=self.settings_path,
                     pdf_backend=pdf_backend,
+                    output_format=output_format,
                     allow_incomplete_draft=allow_draft,
                     overwrite=overwrite,
                     output_filename=custom_name,
@@ -897,18 +1063,30 @@ class ReportGeneratorApp:
         self.progress_bar["value"] = 7
         self.stage_var.set("Completed and verified.")
         self.last_result = result
-        self.last_output_dir = Path(result.docx_path).parent if result.docx_path else out_dir
+        if result.docx_path:
+            self.last_output_dir = Path(result.docx_path).parent
+        elif result.pdf_result and result.pdf_result.pdf_path:
+            self.last_output_dir = Path(result.pdf_result.pdf_path).parent
+        else:
+            self.last_output_dir = out_dir
 
-        docx_name = Path(result.docx_path).name if result.docx_path else "-"
+        docx_name = Path(result.docx_path).name if result.docx_path else "Not generated"
         pdf_name = (
             Path(result.pdf_result.pdf_path).name
             if (result.pdf_result and result.pdf_result.generated and result.pdf_result.pdf_path)
             else "Not generated"
         )
 
+        verified_formats: list[str] = []
+        if result.docx_path:
+            verified_formats.append("DOCX")
+        if result.pdf_result and result.pdf_result.generated:
+            verified_formats.append("PDF")
+        formats_label = " & ".join(verified_formats) if verified_formats else "Output"
+
         comp = result.completeness
         integrity_txt = (
-            f"PASSED — {comp.findings_in_summary_table}/{comp.accepted_records} findings reconciled; DOCX/PDF verified"
+            f"PASSED — {comp.findings_in_summary_table}/{comp.accepted_records} findings reconciled; {formats_label} verified"
         )
         if result.groq_fallback_notices:
             integrity_txt += f" ({len(result.groq_fallback_notices)} fallback notice(s))"

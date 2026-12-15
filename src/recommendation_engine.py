@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 
 from src.data_models import ConsolidatedRecommendation, VulnerabilityFinding
+from src.text_sanitizer import clean_prose_text
 
 MISSING_REMEDIATION_TEXT = "No remediation was supplied in the assessment input."
 
@@ -43,7 +44,7 @@ def build_recommendations(
         endpoint = finding.display_location
 
         if finding.has_solution:
-            raw_solution = finding.solution.strip()  # type: ignore[union-attr]
+            raw_solution = clean_prose_text(finding.solution or "")
             canon_key = _canonical_solution_key(raw_solution)
             is_missing = False
         else:

@@ -17,7 +17,12 @@ from src.data_models import (
     is_present,
 )
 from src.groq_narrator import GroqNarrativeResult
-from src.text_sanitizer import clean_prose_text, strip_xml_control_chars
+from src.text_sanitizer import (
+    clean_prose_text,
+    clean_table_cell,
+    sanitize_evidence_value,
+    strip_xml_control_chars,
+)
 
 
 class DetailedFindingSection(BaseModel):
@@ -158,7 +163,7 @@ def _build_executive_summary(
             paragraphs.append(
                 "Data completeness note: among the recorded findings, "
                 + ", ".join(quality_notes)
-                + "; these items remain fully represented in the detailed sections with explicit 'Not provided' indicators."
+                + "; these items remain fully represented in the detailed sections with explicit 'Not provided' or 'N/A' indicators."
             )
 
     if validation.is_incomplete_draft:
@@ -273,14 +278,14 @@ def build_report_model(
     for idx, finding in enumerate(sorted_findings, start=1):
         num = finding.report_number if finding.report_number is not None else idx
         sev_display = finding.display_severity
-        finding_name_clean = clean_prose_text(finding.display_name) or finding.display_name
+        finding_name_clean = finding.display_name
         consolidated_table_rows.append(
             [
                 str(num),
                 finding_name_clean,
                 sev_display,
-                strip_xml_control_chars(finding.display_location),
-                strip_xml_control_chars(finding.display_cvss),
+                finding.display_location,
+                finding.display_cvss,
             ]
         )
 
@@ -296,39 +301,47 @@ def build_report_model(
         ]
         for label, raw_val in evidence_fields:
             if is_present(raw_val):
-                cleaned_val = (
-                    clean_prose_text(raw_val)
-                    if label == "Analyst / User Notes"
-                    else strip_xml_control_chars(raw_val.strip())  # type: ignore[union-attr]
-                )
+                cleaned_val = sanitize_evidence_value(label, raw_val)
                 if cleaned_val:
                     evidence_items.append((label, cleaned_val))
 
         for extra_col, extra_val in finding.extra_fields.items():
             if is_present(extra_val):
-                evidence_items.append(
-                    (f"Additional Field ({strip_xml_control_chars(extra_col)})", strip_xml_control_chars(extra_val.strip()))  # type: ignore[union-attr]
-                )
+                col_clean = clean_table_cell(extra_col, fallback="", allow_technical=False)
+                val_clean = sanitize_evidence_value(col_clean or "Additional Field", extra_val)
+                if col_clean and val_clean:
+                    evidence_items.append((f"Additional Field ({col_clean})", val_clean))
 
         ctx_note = (
             ai_content.finding_contextual_notes.get(num)
             if ai_content is not None
             else None
         )
+        if ctx_note:
+            ctx_note = clean_prose_text(ctx_note) or None
+
+        cwe_clean = clean_table_cell(finding.ref_cwe, fallback=DEFAULT_PLACEHOLDER, allow_technical=True)
+        cve_clean = clean_table_cell(finding.ref_cve, fallback=DEFAULT_PLACEHOLDER, allow_technical=True)
+        impact_clean = (
+            clean_prose_text(finding.description or "") if finding.has_description else DEFAULT_PLACEHOLDER
+        ) or DEFAULT_PLACEHOLDER
+        remediation_clean = (
+            clean_prose_text(finding.solution or "") if finding.has_solution else DEFAULT_PLACEHOLDER
+        ) or DEFAULT_PLACEHOLDER
 
         detailed_sections.append(
             DetailedFindingSection(
-                heading=f"3.{num} {clean_prose_text(finding.display_name) or finding.display_name} ({target_name}) [{sev_display}]",
+                heading=f"3.{num} {finding_name_clean} ({target_name}) [{sev_display}]",
                 finding_uid=finding.finding_uid,
                 report_number=num,
                 severity_label=sev_display,
-                location=strip_xml_control_chars(finding.display_location),
+                location=finding.display_location,
                 cvss_v3=strip_xml_control_chars(finding.display_cvss_detailed),
-                cwe=strip_xml_control_chars(clean_display(finding.ref_cwe)),
-                cve=strip_xml_control_chars(clean_display(finding.ref_cve)),
+                cwe=cwe_clean,
+                cve=cve_clean,
                 contextual_note=ctx_note,
-                impact=clean_prose_text(clean_display(finding.description)) or DEFAULT_PLACEHOLDER,
-                remediation=clean_prose_text(clean_display(finding.solution)) or DEFAULT_PLACEHOLDER,
+                impact=impact_clean,
+                remediation=remediation_clean,
                 technical_evidence=evidence_items,
             )
         )
@@ -365,11 +378,14 @@ def build_report_model(
 
     recommendation_rows: list[list[str]] = []
     for rec in recommendations:
-        endpoints_text = "\n".join(strip_xml_control_chars(ep) for ep in rec.affected_endpoints)
+        endpoints_text = "\n".join(
+            clean_table_cell(ep, fallback=DEFAULT_PLACEHOLDER, allow_technical=True)
+            for ep in rec.affected_endpoints
+        )
         action_clean = (
             rec.remediation_action
             if rec.is_missing_remediation
-            else (clean_prose_text(rec.remediation_action) or rec.remediation_action)
+            else (clean_prose_text(rec.remediation_action) or "No remediation was supplied in the assessment input.")
         )
         recommendation_rows.append(
             [

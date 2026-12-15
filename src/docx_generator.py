@@ -13,6 +13,7 @@ from docx.oxml.ns import nsdecls, qn
 from docx.shared import Inches, Pt, RGBColor
 
 from src.report_content import ReportDocumentModel
+from src.text_sanitizer import strip_xml_control_chars
 
 PKCERT_GREEN = RGBColor(0x1B, 0x43, 0x32)
 DARK_SLATE = RGBColor(0x1F, 0x29, 0x37)
@@ -213,7 +214,8 @@ def _populate_cell(
 ) -> None:
     cell.text = ""
     cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
-    lines = text.splitlines() if text else [""]
+    safe_text = strip_xml_control_chars(text)
+    lines = safe_text.splitlines() if safe_text else [""]
     for idx, line in enumerate(lines):
         p = cell.paragraphs[0] if idx == 0 else cell.add_paragraph()
         p.alignment = align
@@ -550,7 +552,8 @@ def generate_docx(
                 _set_table_borders(ev_tbl, "D1D5DB")
                 for r_idx, (ev_label, ev_val) in enumerate(entry.technical_evidence):
                     row = ev_tbl.rows[r_idx]
-                    _mark_cant_split(row)
+                    if len(ev_val) <= 900 and ev_val.count("\n") <= 15:
+                        _mark_cant_split(row)
                     _set_cell_shading(row.cells[0], "F8FAFC")
                     _set_cell_shading(row.cells[1], "F8FAFC")
                     _set_cell_margins(row.cells[0], 55, 55, 85, 85)
@@ -583,7 +586,8 @@ def generate_docx(
             _populate_cell(c, hdr, bold=True, font_size=9.0, color=WHITE)
         for r_idx, r_vals in enumerate(model.recommendation_rows, start=1):
             row = rec_tbl.rows[r_idx]
-            _mark_cant_split(row)
+            if max(len(v) for v in r_vals) <= 900 and max(v.count("\n") for v in r_vals) <= 15:
+                _mark_cant_split(row)
             bg = "FFFFFF" if r_idx % 2 == 1 else "F9FAFB"
             for c_idx, val in enumerate(r_vals):
                 _set_cell_shading(row.cells[c_idx], bg)

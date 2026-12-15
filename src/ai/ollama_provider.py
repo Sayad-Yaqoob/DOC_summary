@@ -32,7 +32,14 @@ from src.ai.privacy_policy import PrivacyViolationError, validate_ollama_base_ur
 from src.data_models import clean_display
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
-DEFAULT_OLLAMA_MODEL = "llama3.2"
+DEFAULT_OLLAMA_MODEL = "auto"
+DEFAULT_PREFERRED_OLLAMA_MODELS: tuple[str, ...] = (
+    "llama3.1:8b",
+    "llama3.2",
+    "llama3.1",
+    "qwen2.5:7b",
+    "mistral",
+)
 
 
 def _extract_json_dict(text: str) -> dict[str, Any]:
@@ -53,18 +60,46 @@ def _extract_json_dict(text: str) -> dict[str, Any]:
         return {}
 
 
-def _match_installed_model(configured_model: str, installed_names: list[str]) -> Optional[str]:
+def _match_installed_model(
+    configured_model: str,
+    installed_names: list[str],
+    preferred_models: Optional[list[str] | tuple[str, ...]] = None,
+) -> Optional[str]:
     target = configured_model.strip()
-    if not target:
+    if not target or not installed_names:
         return None
-    for name in installed_names:
-        if name == target:
-            return name
-    if ":" not in target:
-        target_latest = f"{target}:latest"
+
+    if target.lower() in ("auto", "auto-detect"):
+        for pref in (preferred_models or DEFAULT_PREFERRED_OLLAMA_MODELS):
+            matched = _match_installed_model(pref, installed_names)
+            if matched:
+                return matched
+        return installed_names[0]
+
+    # Normalize space-separated tag input like "llama3.1 8b" -> "llama3.1:8b"
+    normalized_candidates = [target]
+    if " " in target and ":" not in target:
+        parts = target.split()
+        if len(parts) == 2:
+            normalized_candidates.append(f"{parts[0]}:{parts[1]}")
+
+    for cand in normalized_candidates:
         for name in installed_names:
-            if name == target_latest:
+            if name == cand:
                 return name
+        cand_lower = cand.lower()
+        for name in installed_names:
+            if name.lower() == cand_lower:
+                return name
+        if ":" not in cand:
+            cand_latest = f"{cand_lower}:latest"
+            for name in installed_names:
+                if name.lower() == cand_latest:
+                    return name
+            cand_prefix = f"{cand_lower}:"
+            for name in installed_names:
+                if name.lower().startswith(cand_prefix):
+                    return name
     return None
 
 
@@ -196,10 +231,29 @@ class OllamaProvider(BaseAIProvider):
         installed_names = [
             str(item.get("name") or item.get("model") or "").strip()
             for item in (data.get("models") or [])
-            if isinstance(item, dict)
+            if isinstance(item, dict) and str(item.get("name") or item.get("model") or "").strip()
         ]
-        detected = _match_installed_model(model, installed_names)
+        preferred = self.settings.get("ai", {}).get("ollama", {}).get("preferred_models")
+        detected = _match_installed_model(model, installed_names, preferred_models=preferred)
         if not detected:
+            if model.lower() in ("auto", "auto-detect"):
+                return ProviderStatus(
+                    provider="ollama",
+                    available=False,
+                    configured=True,
+                    model=model,
+                    endpoint_or_mode=base_url,
+                    requires_consent=False,
+                    is_local=True,
+                    status_message=f"Ollama is running at {base_url}, but no models are installed locally.",
+                    guidance="Pull a local model first, e.g.: ollama pull llama3.1:8b",
+                    available_models=[],
+                )
+            avail_hint = (
+                f" Installed model(s): {', '.join(installed_names)}."
+                if installed_names
+                else ""
+            )
             return ProviderStatus(
                 provider="ollama",
                 available=False,
@@ -209,7 +263,8 @@ class OllamaProvider(BaseAIProvider):
                 requires_consent=False,
                 is_local=True,
                 status_message=f"Ollama is running at {base_url}, but model '{model}' is not installed.",
-                guidance=f"Download the model locally on the target machine with: ollama pull {model}",
+                guidance=f"Download the model locally on the target machine with: ollama pull {model}.{avail_hint}",
+                available_models=installed_names,
             )
 
         return ProviderStatus(
@@ -220,7 +275,8 @@ class OllamaProvider(BaseAIProvider):
             endpoint_or_mode=base_url,
             requires_consent=False,
             is_local=True,
-            status_message=f"Connected to local Ollama ({base_url}); detected model '{detected}'.",
+            status_message=f"Connected to local Ollama ({base_url}); active model '{detected}'.",
+            available_models=installed_names,
         )
 
     def _chat_json(

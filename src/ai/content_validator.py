@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.ai.privacy_policy import OutboundGroqPayload
 from src.data_models import AnalysisStatistics
-from src.text_sanitizer import clean_prose_text
+from src.text_sanitizer import clean_prose_text, is_gibberish_text
 
 _CODE_FENCE_RE = re.compile(r"```")
 _HEADING_LINE_RE = re.compile(r"(?m)^\s*#{1,6}\s+")
@@ -100,6 +100,8 @@ def validate_executive_summary_contract(
             return None
         cleaned = clean_prose_text(raw_p)
         if len(cleaned) < EXECUTIVE_SUMMARY_CONTRACT.min_chars_per_paragraph:
+            return None
+        if is_gibberish_text(cleaned, allow_technical=False):
             return None
         norm = " ".join(cleaned.lower().split())
         if norm in seen_norm:
@@ -200,6 +202,8 @@ def validate_finding_context_batch(
         if _violates_common_prose_rules(item.contextual_note):
             continue
         cleaned = clean_prose_text(item.contextual_note)
+        if is_gibberish_text(cleaned, allow_technical=False):
+            continue
         paras = [p for p in cleaned.splitlines() if p.strip()]
         if not paras or len(paras) > FINDING_CONTEXT_CONTRACT.max_paragraphs:
             continue

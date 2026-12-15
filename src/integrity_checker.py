@@ -189,27 +189,21 @@ def verify_completeness(
 
 
 def verify_generated_documents(
-    docx_path: str | Path,
+    docx_path: Optional[str | Path],
     pdf_path: Optional[str | Path],
     model: ReportDocumentModel,
     expected_findings: list[VulnerabilityFinding],
 ) -> DocumentVerificationResult:
-    """Verify actual saved DOCX and PDF files against layout, structure, and completeness rules."""
+    """Verify actual saved DOCX and/or PDF files against layout, structure, and completeness rules."""
     errors: list[str] = []
     notes: list[str] = []
 
-    docx_file = Path(docx_path)
-    if not docx_file.is_file() or docx_file.stat().st_size == 0:
+    if docx_path is None and pdf_path is None:
         return DocumentVerificationResult(
             passed=False,
-            errors=[f"Generated DOCX file is missing or empty: {docx_file.name}"],
+            errors=["No output document (DOCX or PDF) was generated for verification."],
         )
 
-    doc = Document(str(docx_file))
-    para_texts = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
-    joined_paras = "\n".join(para_texts)
-
-    # 1. Required section headings & end marker
     required_sections = (
         "Executive Summary",
         "1. SUMMARY OF FINDINGS",
@@ -219,100 +213,125 @@ def verify_generated_documents(
         "Technical Support",
         model.end_marker,
     )
-    for sec_name in required_sections:
-        if sec_name not in joined_paras:
-            errors.append(f"DOCX missing required section or marker: '{sec_name}'.")
-
-    # 2. Margin verification (1.0 inch on all four sides)
-    expected_margin = Inches(1.0)
-    tol = 2500
-    for idx, sec in enumerate(doc.sections):
-        for side, val in (
-            ("top", sec.top_margin),
-            ("bottom", sec.bottom_margin),
-            ("left", sec.left_margin),
-            ("right", sec.right_margin),
-        ):
-            if abs(val - expected_margin) > tol:
-                errors.append(f"DOCX section {idx} {side} margin is not 1.0 inch.")
-        printable_w = sec.page_width - sec.left_margin - sec.right_margin
-        for t_idx, tbl in enumerate(doc.tables):
-            row_w = sum(c.width for c in tbl.rows[0].cells if c.width is not None)
-            if row_w > printable_w + tol:
-                errors.append(f"DOCX table #{t_idx} exceeds printable page width.")
-
-    # 3. Expected tables & headers
-    table_headers = [[c.text.strip() for c in tbl.rows[0].cells] for tbl in doc.tables]
-    for required_hdr in (
-        ["Field", "Value"],
-        ["Attribute", "Details"],
-        ["Severity", "Count"],
-        ["Target", "Web Server / CDN", "Languages", "Platform / CMS"],
-    ):
-        if required_hdr not in table_headers:
-            errors.append(f"DOCX missing expected table header: {required_hdr}.")
-
     expected_count = len(expected_findings)
+
+    docx_checked = False
+    docx_tables_count = 0
     docx_finding_rows = 0
-    if expected_count > 0:
-        vuln_hdr = ["#", "Vulnerability", "Severity", "Location", "CVSS v3"]
-        rec_hdr = ["Priority", "Remediation Action", "Affected Endpoint(s)"]
-        if vuln_hdr not in table_headers:
-            errors.append("DOCX missing Vulnerability Assessment Findings table.")
+    docx_detailed_headings = 0
+
+    if docx_path is not None:
+        docx_file = Path(docx_path)
+        if not docx_file.is_file() or docx_file.stat().st_size == 0:
+            errors.append(f"Generated DOCX file is missing or empty: {docx_file.name}")
         else:
-            vuln_tbl = doc.tables[table_headers.index(vuln_hdr)]
-            docx_finding_rows = len(vuln_tbl.rows) - 1
-            if docx_finding_rows != expected_count:
+            docx_checked = True
+            doc = Document(str(docx_file))
+            docx_tables_count = len(doc.tables)
+            para_texts = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+            joined_paras = "\n".join(para_texts)
+
+            # 1. Required section headings & end marker
+            for sec_name in required_sections:
+                if sec_name not in joined_paras:
+                    errors.append(f"DOCX missing required section or marker: '{sec_name}'.")
+
+            # 2. Margin verification (1.0 inch on all four sides)
+            expected_margin = Inches(1.0)
+            tol = 2500
+            for idx, sec in enumerate(doc.sections):
+                for side, val in (
+                    ("top", sec.top_margin),
+                    ("bottom", sec.bottom_margin),
+                    ("left", sec.left_margin),
+                    ("right", sec.right_margin),
+                ):
+                    if abs(val - expected_margin) > tol:
+                        errors.append(f"DOCX section {idx} {side} margin is not 1.0 inch.")
+                printable_w = sec.page_width - sec.left_margin - sec.right_margin
+                for t_idx, tbl in enumerate(doc.tables):
+                    row_w = sum(c.width for c in tbl.rows[0].cells if c.width is not None)
+                    if row_w > printable_w + tol:
+                        errors.append(f"DOCX table #{t_idx} exceeds printable page width.")
+
+            # 3. Expected tables & headers
+            table_headers = [[c.text.strip() for c in tbl.rows[0].cells] for tbl in doc.tables]
+            for required_hdr in (
+                ["Field", "Value"],
+                ["Attribute", "Details"],
+                ["Severity", "Count"],
+                ["Target", "Web Server / CDN", "Languages", "Platform / CMS"],
+            ):
+                if required_hdr not in table_headers:
+                    errors.append(f"DOCX missing expected table header: {required_hdr}.")
+
+            if expected_count > 0:
+                vuln_hdr = ["#", "Vulnerability", "Severity", "Location", "CVSS v3"]
+                rec_hdr = ["Priority", "Remediation Action", "Affected Endpoint(s)"]
+                if vuln_hdr not in table_headers:
+                    errors.append("DOCX missing Vulnerability Assessment Findings table.")
+                else:
+                    vuln_tbl = doc.tables[table_headers.index(vuln_hdr)]
+                    docx_finding_rows = len(vuln_tbl.rows) - 1
+                    if docx_finding_rows != expected_count:
+                        errors.append(
+                            f"DOCX findings table row count ({docx_finding_rows}) != expected ({expected_count})."
+                        )
+                    # Verify sequential numbering & score-only CVSS cells
+                    for r_i in range(1, len(vuln_tbl.rows)):
+                        num_cell = vuln_tbl.rows[r_i].cells[0].text.strip()
+                        cvss_cell = vuln_tbl.rows[r_i].cells[4].text.strip()
+                        if num_cell != str(r_i):
+                            errors.append(f"DOCX findings table row {r_i} has unexpected sequence '{num_cell}'.")
+                        if "CVSS:" in cvss_cell:
+                            errors.append(f"DOCX findings table row {r_i} CVSS cell contains vector instead of score.")
+
+                if rec_hdr not in table_headers:
+                    errors.append("DOCX missing Recommendations table.")
+
+            # 4. Detailed Analysis heading count
+            docx_detailed_headings = sum(
+                1
+                for p in para_texts
+                if re.match(r"^3\.\d+\s+", p)
+            )
+            if docx_detailed_headings != expected_count:
                 errors.append(
-                    f"DOCX findings table row count ({docx_finding_rows}) != expected ({expected_count})."
+                    f"DOCX detailed analysis heading count ({docx_detailed_headings}) != expected ({expected_count})."
                 )
-            # Verify sequential numbering & score-only CVSS cells
-            for r_i in range(1, len(vuln_tbl.rows)):
-                num_cell = vuln_tbl.rows[r_i].cells[0].text.strip()
-                cvss_cell = vuln_tbl.rows[r_i].cells[4].text.strip()
-                if num_cell != str(r_i):
-                    errors.append(f"DOCX findings table row {r_i} has unexpected sequence '{num_cell}'.")
-                if "CVSS:" in cvss_cell:
-                    errors.append(f"DOCX findings table row {r_i} CVSS cell contains vector instead of score.")
 
-        if rec_hdr not in table_headers:
-            errors.append("DOCX missing Recommendations table.")
+            # 5. Check for forbidden internal clutter, replacement chars, & raw Python object strings
+            for token in _FORBIDDEN_PRESENTATION_TOKENS:
+                if token in joined_paras:
+                    errors.append(f"DOCX contains forbidden internal presentation token: '{token}'.")
+            if "\ufffd" in joined_paras:
+                errors.append("DOCX body paragraphs contain Unicode replacement gibberish (\\ufffd).")
+            if _RAW_OBJECT_RE.search(joined_paras):
+                errors.append("DOCX body paragraphs contain raw Python dict/list/object representation.")
 
-    # 4. Detailed Analysis heading count
-    detailed_headings = sum(
-        1
-        for p in para_texts
-        if re.match(r"^3\.\d+\s+", p)
-    )
-    if detailed_headings != expected_count:
-        errors.append(
-            f"DOCX detailed analysis heading count ({detailed_headings}) != expected ({expected_count})."
-        )
-
-    # 5. Check for forbidden internal clutter & raw Python object strings in non-evidence content
-    for token in _FORBIDDEN_PRESENTATION_TOKENS:
-        if token in joined_paras:
-            errors.append(f"DOCX contains forbidden internal presentation token: '{token}'.")
-    if _RAW_OBJECT_RE.search(joined_paras):
-        errors.append("DOCX body paragraphs contain raw Python dict/list/object representation.")
-
-    for t_idx, tbl in enumerate(doc.tables):
-        hdr = [c.text.strip() for c in tbl.rows[0].cells]
-        is_evidence_tbl = len(hdr) == 2 and hdr[0] in {
-            "Affected Parameters",
-            "Application Source Location",
-            "Vulnerable Lines",
-            "Injected Data / Payload",
-            "Matched Signature",
-            "Vulnerable Code",
-            "Analyst / User Notes",
-        }
-        tbl_txt = "\n".join(c.text for row in tbl.rows for c in row.cells)
-        for token in _FORBIDDEN_PRESENTATION_TOKENS:
-            if token in tbl_txt:
-                errors.append(f"DOCX table #{t_idx} contains forbidden token: '{token}'.")
-        if not is_evidence_tbl and _RAW_OBJECT_RE.search(tbl_txt):
-            errors.append(f"DOCX table #{t_idx} contains raw Python dict/list/object representation.")
+            for t_idx, tbl in enumerate(doc.tables):
+                hdr = [c.text.strip() for c in tbl.rows[0].cells]
+                is_evidence_tbl = len(hdr) == 2 and (
+                    hdr[0]
+                    in {
+                        "Affected Parameters",
+                        "Application Source Location",
+                        "Vulnerable Lines",
+                        "Injected Data / Payload",
+                        "Matched Signature",
+                        "Vulnerable Code",
+                        "Analyst / User Notes",
+                    }
+                    or hdr[0].startswith("Additional Field (")
+                )
+                tbl_txt = "\n".join(c.text for row in tbl.rows for c in row.cells)
+                for token in _FORBIDDEN_PRESENTATION_TOKENS:
+                    if token in tbl_txt:
+                        errors.append(f"DOCX table #{t_idx} contains forbidden token: '{token}'.")
+                if "\ufffd" in tbl_txt:
+                    errors.append(f"DOCX table #{t_idx} contains Unicode replacement gibberish (\\ufffd).")
+                if not is_evidence_tbl and _RAW_OBJECT_RE.search(tbl_txt):
+                    errors.append(f"DOCX table #{t_idx} contains raw Python dict/list/object representation.")
 
     # 6. Verify PDF when generated
     pdf_checked = False
@@ -341,19 +360,22 @@ def verify_generated_documents(
                 errors.append("PDF contains raw Python dict/list/object representation.")
 
     if not errors:
-        notes.append(
-            f"Verified generated DOCX ({len(doc.tables)} tables, {docx_finding_rows} finding rows, "
-            f"{detailed_headings} detailed sections)"
-            + (f" and PDF ({pdf_page_count} pages)." if pdf_checked else ".")
-        )
+        parts = []
+        if docx_checked:
+            parts.append(
+                f"DOCX ({docx_tables_count} tables, {docx_finding_rows} finding rows, {docx_detailed_headings} detailed sections)"
+            )
+        if pdf_checked:
+            parts.append(f"PDF ({pdf_page_count} pages)")
+        notes.append("Verified generated " + " and ".join(parts) + ".")
 
     return DocumentVerificationResult(
         passed=len(errors) == 0,
-        docx_checked=True,
+        docx_checked=docx_checked,
         pdf_checked=pdf_checked,
-        docx_tables_count=len(doc.tables),
+        docx_tables_count=docx_tables_count,
         docx_finding_rows=docx_finding_rows,
-        docx_detailed_headings=detailed_headings,
+        docx_detailed_headings=docx_detailed_headings,
         pdf_page_count=pdf_page_count,
         errors=errors,
         notes=notes,

@@ -73,11 +73,12 @@ Post-Generation Document & Integrity Verification
 │   ├── groq_narrator.py          # Compatibility wrapper around src.ai.groq_provider
 │   ├── integrity_checker.py      # Completeness + saved DOCX/PDF document verification
 │   ├── main.py                   # CLI entrypoint and pipeline orchestrator
+│   ├── paths.py                  # Source-tree & PyInstaller frozen executable path resolver
 │   ├── pdf_generator.py          # Local ReportLab PDF generator
 │   ├── privacy_guard.py          # Compatibility re-export of src.ai.privacy_policy
 │   ├── recommendation_engine.py
 │   ├── report_content.py
-│   ├── text_sanitizer.py         # XML control char & symbol filtering
+│   ├── text_sanitizer.py         # XML control char, mojibake, gibberish & symbol filtering
 │   ├── ui.py                     # 4-stage Tkinter desktop UI
 │   └── validator.py
 ├── tests/
@@ -85,7 +86,9 @@ Post-Generation Document & Integrity Verification
 │   └── test_*.py
 ├── .env.example
 ├── .gitignore
+├── build_exe.ps1                 # Build standalone Windows .exe via PyInstaller
 ├── logo.png
+├── PKCERT_Report_Generator.spec  # PyInstaller bundle specification
 ├── requirements.txt
 └── README.md
 ```
@@ -116,16 +119,16 @@ Post-Generation Document & Integrity Verification
 The Ollama adapter (`src/ai/ollama_provider.py`) and UI/CLI controls are **already implemented**. Because model weights are not committed to Git, perform these steps on the target workstation:
 
 1. **Install Ollama** from https://ollama.com/download and verify `ollama --version`.
-2. **Pull your chosen model** locally (for example):
+2. **Pull your chosen model** locally (for example `llama3.1:8b` or `llama3.2`):
    ```powershell
-   ollama pull llama3.2
+   ollama pull llama3.1:8b
    ```
-3. **Configure `.env`** (or `config/settings.json` under `ai.ollama`):
+3. **Configure `.env`** (or `config/settings.json` under `ai.ollama`) — default is `auto`, which detects installed models on the target machine:
    ```text
    OLLAMA_BASE_URL=http://127.0.0.1:11434
-   OLLAMA_MODEL=llama3.2
+   OLLAMA_MODEL=auto
    ```
-   *(Loopback hosts `127.0.0.1` / `localhost` / `::1` are enforced by default; remote Ollama hosts are blocked by privacy policy.)*
+   *(You can also pick any installed tag directly from the **Ollama Model** dropdown + **Refresh Models** button in Stage 2 of the Desktop UI, or pass `--ollama-model llama3.1:8b` in CLI. Loopback hosts `127.0.0.1` / `localhost` / `::1` are enforced by default.)*
 4. **Start the local Ollama service**:
    ```powershell
    ollama serve
@@ -159,19 +162,32 @@ The Ollama adapter (`src/ai/ollama_provider.py`) and UI/CLI controls are **alrea
 
 Follow the 4 stages in the window:
 1. **Stage 1: Assessment Input** — Browse for the findings CSV, optional metadata JSON (or fill in the **Assessment Metadata** tab), and output folder.
-2. **Stage 2: AI Provider** — Choose **Deterministic Python**, **Ollama (Local AI)**, or **Groq (Cloud AI)** and click **Test Connection** to verify readiness.
-3. **Stage 3: Report Configuration** — Optionally set a custom output filename, collision policy (`Auto-increment _v2/_v3`, `Overwrite`, or `Fail`), and PDF generation toggle.
+2. **Stage 2: AI Provider** — Choose **Deterministic Python**, **Ollama (Local AI)**, or **Groq (Cloud AI)**, select or refresh your local Ollama model (`auto`, `llama3.1:8b`, `llama3.2`, etc.), and click **Test Connection** to verify readiness.
+3. **Stage 3: Report Configuration** — Optionally set a custom output filename, collision policy (`Auto-increment _v2/_v3`, `Overwrite`, or `Fail`), and toggle **Editable DOCX (Word / WPS)** and/or **Local PDF (ReportLab)** outputs.
 4. **Stage 4: Generation and Results** — Click **Generate Report** to run in a non-blocking background thread with 7-stage progress, then click **Open DOCX**, **Open PDF**, or **Open Output Folder**.
+
+### Standalone Windows Executable (`.exe`)
+
+Double-click `dist\PKCERT_Report_Generator.exe` to launch the Desktop UI directly with no Python installation required. Generated reports default to an `output\` folder alongside the executable (or any output directory chosen in Stage 1), and optional `.env` / `config\settings.json` overrides placed next to the `.exe` are picked up automatically.
+
+To rebuild the `.exe`:
+```powershell
+.\build_exe.ps1
+```
 
 ### Command-Line Interface (CLI)
 
-- **Deterministic (No AI)**:
+- **Deterministic (No AI, DOCX + PDF)**:
   ```powershell
-  .\.venv\Scripts\python -m src.main --csv path\to\assessment.csv --metadata path\to\metadata.json --provider deterministic
+  .\.venv\Scripts\python -m src.main --csv path\to\assessment.csv --metadata path\to\metadata.json --provider deterministic --format both
   ```
-- **Ollama (Local AI)**:
+- **DOCX Only**:
   ```powershell
-  .\.venv\Scripts\python -m src.main --csv path\to\assessment.csv --metadata path\to\metadata.json --provider ollama --ollama-model llama3.2
+  .\.venv\Scripts\python -m src.main --csv path\to\assessment.csv --metadata path\to\metadata.json --format docx
+  ```
+- **Ollama (Local AI, auto-detected or explicit tag like `llama3.1:8b`)**:
+  ```powershell
+  .\.venv\Scripts\python -m src.main --csv path\to\assessment.csv --metadata path\to\metadata.json --provider ollama --ollama-model llama3.1:8b
   ```
 - **Groq (Cloud Aggregate-Only)**:
   ```powershell

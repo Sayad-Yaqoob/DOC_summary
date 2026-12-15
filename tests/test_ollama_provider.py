@@ -245,3 +245,34 @@ def test_ollama_malformed_response_triggers_deterministic_fallback(
     doc_text = "\n".join(p.text for p in doc.paragraphs)
     assert "total of 1 finding" in doc_text
     assert "```" not in doc_text
+
+
+def test_ollama_auto_selects_llama31_8b_when_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
+    settings = load_settings(PROJECT_ROOT / "config" / "settings.json")
+
+    def _get(url: str):
+        return _MockHTTPResponse(200, {"models": [{"name": "llama3.1:8b"}]})
+
+    provider_auto = OllamaProvider(
+        project_root=tmp_path,
+        settings=settings,
+        model_override="auto",
+        http_client_factory=lambda **kw: _MockHTTPClient(_get),
+    )
+    status = provider_auto.check_availability()
+    assert status.available is True
+    assert status.model == "llama3.1:8b"
+    assert status.available_models == ["llama3.1:8b"]
+
+    # Space-separated or base tag also resolves cleanly to llama3.1:8b
+    provider_space = OllamaProvider(
+        project_root=tmp_path,
+        settings=settings,
+        model_override="llama3.1 8b",
+        http_client_factory=lambda **kw: _MockHTTPClient(_get),
+    )
+    assert provider_space.check_availability().model == "llama3.1:8b"

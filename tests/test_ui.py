@@ -262,3 +262,56 @@ def test_ui_ollama_test_connection_and_explicit_provider_switch(
         assert app.last_result is not None and app.last_result.success is True
     finally:
         root.destroy()
+
+
+def test_ui_docx_only_format_and_ollama_model_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **kw: pytest.fail(f"Unexpected error: {a}"))
+    root = tk.Tk()
+    root.withdraw()
+
+    def _mock_checker(provider, **kwargs):
+        return ProviderStatus(
+            provider=provider,
+            available=True,
+            configured=True,
+            model="llama3.1:8b",
+            endpoint_or_mode="http://127.0.0.1:11434",
+            requires_consent=False,
+            is_local=True,
+            status_message="Connected",
+            available_models=["llama3.1:8b", "qwen2.5:7b"],
+        )
+
+    try:
+        app = ReportGeneratorApp(
+            root,
+            project_root=PROJECT_ROOT,
+            pipeline_runner=run_pipeline,
+            path_opener=lambda p: None,
+            provider_checker=_mock_checker,
+        )
+        app.provider_var.set("ollama")
+        app.on_refresh_ollama_models_clicked()
+        _pump_until(root, lambda: "llama3.1:8b" in app.api_status_var.get())
+        assert "llama3.1:8b" in list(app.ollama_model_combo["values"])
+
+        # Switch back to deterministic and generate DOCX-only output
+        app.provider_var.set("deterministic")
+        app.docx_enabled_var.set(True)
+        app.pdf_enabled_var.set(False)
+        app.csv_var.set(str(FIXTURES_DIR / "synthetic_xss_single.csv"))
+        app.output_dir_var.set(str(tmp_path / "ui_docx_only"))
+        app.on_generate_clicked()
+        _pump_until(root, lambda: not app.is_running and app.last_result is not None)
+
+        assert app.last_result is not None and app.last_result.success is True
+        assert app.last_result.docx_path and Path(app.last_result.docx_path).is_file()
+        assert app.last_result.pdf_result and app.last_result.pdf_result.generated is False
+        assert "DOCX verified" in app.comp_integrity_var.get()
+        assert str(app.open_docx_btn["state"]) == "normal"
+        assert str(app.open_pdf_btn["state"]) == "disabled"
+    finally:
+        root.destroy()

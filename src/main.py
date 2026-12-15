@@ -32,7 +32,8 @@ from src.integrity_checker import (
     verify_completeness,
     verify_generated_documents,
 )
-from src.pdf_generator import PdfGenerationResult, generate_pdf
+from src.pdf_generator import PdfGenerationResult, find_libreoffice_executable, generate_pdf
+from src.paths import get_bundle_root, get_runtime_root, is_frozen, resolve_resource_path
 from src.privacy_guard import (
     assert_local_only_compliant,
     build_privacy_disclosure_text,
@@ -90,10 +91,17 @@ def resolve_logo_path(settings: dict[str, Any], project_root: Path) -> Optional[
         "assets/logo.png",
         "logo.png",
     ]
+    bundle_root = get_bundle_root()
     for rel in candidates:
-        candidate = (project_root / rel) if not Path(rel).is_absolute() else Path(rel)
-        if candidate.is_file():
-            return candidate
+        p = Path(rel)
+        if p.is_absolute():
+            if p.is_file():
+                return p
+            continue
+        for base in (project_root, bundle_root):
+            candidate = base / p
+            if candidate.is_file():
+                return candidate
     return None
 
 
@@ -139,6 +147,7 @@ def run_pipeline(
     output_dir: str | Path = "output",
     settings_path: str | Path = "config/settings.json",
     pdf_backend: Optional[str] = None,
+    output_format: Optional[str] = None,
     allow_incomplete_draft: bool = False,
     overwrite: bool = False,
     output_filename: Optional[str] = None,
@@ -154,12 +163,20 @@ def run_pipeline(
     progress_callback: Optional[ProgressCallback] = None,
 ) -> PipelineResult:
     """Execute the full CSV -> validation -> analysis -> narrative -> DOCX/PDF -> integrity pipeline."""
-    root = project_root or Path(__file__).resolve().parent.parent
-    settings_file = Path(settings_path)
-    if not settings_file.is_absolute():
-        settings_file = root / settings_file
+    root = project_root or get_runtime_root()
+    settings_file = resolve_resource_path(settings_path, runtime_root=root)
     settings = load_settings(settings_file)
     assert_local_only_compliant(settings)
+
+    fmt = (output_format or "both").strip().lower()
+    if fmt not in ("both", "docx", "pdf"):
+        raise ValueError(f"Unsupported output format: {output_format}")
+    want_docx = fmt in ("both", "docx")
+    effective_pdf_backend = "none" if fmt == "docx" else pdf_backend
+    if fmt == "pdf" and (effective_pdf_backend or "").lower() == "none":
+        effective_pdf_backend = "reportlab"
+    configured_pdf_backend = (effective_pdf_backend or settings.get("pdf", {}).get("backend", "auto")).lower()
+    want_pdf = configured_pdf_backend != "none"
 
     meta = metadata or AssessmentMetadata()
     in_csv = Path(csv_path)
@@ -203,7 +220,8 @@ def run_pipeline(
     val_summary_path = out_dir / f"{stem}_validation_summary.json"
 
     if policy == "fail":
-        existing = [p.name for p in (docx_path, pdf_path) if p.exists()]
+        check_targets = [p for p, enabled in ((docx_path, want_docx), (pdf_path, want_pdf)) if enabled]
+        existing = [p.name for p in check_targets if p.exists()]
         if existing:
             return PipelineResult(
                 success=False,
@@ -253,6 +271,7 @@ def run_pipeline(
     min_chart_findings = int(report_defaults.get("min_findings_for_chart", 2))
 
     try:
+        generated_docx: Optional[Path] = None
         with tempfile.TemporaryDirectory() as tmp_dir:
             chart_path: Optional[Path] = None
             if include_chart:
@@ -262,31 +281,52 @@ def run_pipeline(
                     min_findings_for_chart=min_chart_findings,
                 )
 
-            _emit_progress(progress_callback, 5, "Generating DOCX...")
-            generated_docx = generate_docx(
-                model=model,
-                output_path=docx_path,
-                logo_path=logo_path,
-                chart_path=chart_path,
-            )
+            if want_docx:
+                _emit_progress(progress_callback, 5, "Generating DOCX...")
+                generated_docx = generate_docx(
+                    model=model,
+                    output_path=docx_path,
+                    logo_path=logo_path,
+                    chart_path=chart_path,
+                )
+            elif want_pdf and configured_pdf_backend in ("auto", "libreoffice"):
+                _emit_progress(progress_callback, 5, "Preparing document layout...")
+                generated_docx = generate_docx(
+                    model=model,
+                    output_path=Path(tmp_dir) / f"{stem}.docx",
+                    logo_path=logo_path,
+                    chart_path=chart_path,
+                )
+            else:
+                _emit_progress(progress_callback, 5, "Preparing PDF layout...")
 
-            # Verify DOCX matches expected model finding counts
+            # Verify model counts match expected findings
             if (
                 len(model.consolidated_table_rows) != stats.total_findings
                 or len(model.detailed_sections) != stats.total_findings
             ):
                 raise RuntimeError("Internal report model mismatch detected during generation.")
 
-            _emit_progress(progress_callback, 6, "Generating PDF...")
-            pdf_res = generate_pdf(
-                model=model,
-                docx_path=generated_docx,
-                output_pdf_path=pdf_path,
-                logo_path=logo_path,
-                chart_path=chart_path,
-                pdf_settings=settings.get("pdf", {}),
-                backend_override=pdf_backend,
-            )
+            if want_pdf:
+                _emit_progress(progress_callback, 6, "Generating PDF...")
+                pdf_res = generate_pdf(
+                    model=model,
+                    docx_path=generated_docx or docx_path,
+                    output_pdf_path=pdf_path,
+                    logo_path=logo_path,
+                    chart_path=chart_path,
+                    pdf_settings=settings.get("pdf", {}),
+                    backend_override=effective_pdf_backend,
+                )
+            else:
+                _emit_progress(progress_callback, 6, "Skipping PDF (DOCX-only selected)...")
+                lo_avail = find_libreoffice_executable(settings.get("pdf", {}).get("libreoffice_paths")) is not None
+                pdf_res = PdfGenerationResult(
+                    generated=False,
+                    backend_used="none",
+                    libreoffice_available=lo_avail,
+                    message="PDF generation skipped (DOCX-only format selected).",
+                )
     except PermissionError as exc:
         locked_name = Path(exc.filename).name if exc.filename else "output file"
         return PipelineResult(
@@ -323,8 +363,9 @@ def run_pipeline(
             error_message="Completeness verification failed; refusing to report success.",
         )
 
+    saved_docx = generated_docx if want_docx else None
     doc_verification = verify_generated_documents(
-        docx_path=generated_docx,
+        docx_path=saved_docx,
         pdf_path=pdf_res.pdf_path if (pdf_res.generated and pdf_res.pdf_path) else None,
         model=model,
         expected_findings=sorted_findings,
@@ -351,13 +392,14 @@ def run_pipeline(
         "had_bom": csv_result.had_bom,
         "provider_used": ai_content.provider_used,
         "generation_mode": model.generation_mode,
+        "output_format": fmt,
         "groq_fallback_notices": fallback_notices,
         "validation": validation.model_dump(),
         "statistics": stats.model_dump(exclude={"highest_severity_findings"}),
         "completeness": completeness.model_dump(),
         "document_verification": doc_verification.model_dump(),
         "outputs": {
-            "docx": str(generated_docx),
+            "docx": str(saved_docx) if saved_docx else None,
             "pdf_generated": pdf_res.generated,
             "pdf_backend": pdf_res.backend_used,
             "pdf_path": pdf_res.pdf_path,
@@ -371,7 +413,7 @@ def run_pipeline(
         provider_used=ai_content.provider_used,
         generation_mode=model.generation_mode,
         groq_fallback_notices=fallback_notices,
-        docx_path=str(generated_docx),
+        docx_path=str(saved_docx) if saved_docx else None,
         pdf_result=pdf_res,
         validation_summary_path=str(val_summary_path),
         validation=validation,
@@ -422,6 +464,12 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         help="Path to application settings JSON (default: config/settings.json).",
     )
     parser.add_argument(
+        "--format",
+        choices=["both", "docx", "pdf"],
+        default="both",
+        help="Output report format(s): both DOCX & PDF (default), docx only, or pdf only.",
+    )
+    parser.add_argument(
         "--pdf-backend",
         choices=["auto", "libreoffice", "reportlab", "none"],
         default=None,
@@ -467,7 +515,12 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--ollama-model",
         default=None,
-        help="Ollama model tag installed locally (e.g., llama3.2).",
+        help="Ollama model tag installed locally (e.g., llama3.1:8b, llama3.2, or 'auto').",
+    )
+    parser.add_argument(
+        "--list-ollama-models",
+        action="store_true",
+        help="List locally installed Ollama models from the configured loopback service and exit.",
     )
     parser.add_argument(
         "--use-groq",
@@ -490,11 +543,29 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
 
-    if args.gui:
+    if args.gui or (is_frozen() and argv is None and len(sys.argv) <= 1):
         from src.ui import launch_ui
 
         launch_ui()
         return 0
+
+    if args.list_ollama_models:
+        root = get_runtime_root()
+        settings = load_settings(resolve_resource_path(args.settings, runtime_root=root))
+        status = ProviderManager(
+            root,
+            settings,
+            ollama_base_url=args.ollama_url,
+            ollama_model=args.ollama_model or "auto",
+        ).check_provider("ollama")
+        print(status.status_message)
+        if status.available_models:
+            print("Installed Ollama models:")
+            for m in status.available_models:
+                print(f"  - {m}")
+        elif status.guidance:
+            print(status.guidance)
+        return 0 if status.available_models else 1
 
     csv_path = args.csv
     if args.interactive and not csv_path:
@@ -512,8 +583,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     groq_consent = bool(args.groq_consent)
 
     if selected_provider == "groq" and not groq_consent:
-        root = Path(__file__).resolve().parent.parent
-        settings = load_settings(args.settings if Path(args.settings).is_absolute() else root / args.settings)
+        root = get_runtime_root()
+        settings = load_settings(resolve_resource_path(args.settings, runtime_root=root))
         cfg_status = ProviderManager(root, settings).check_provider("groq")
         if not cfg_status.configured:
             print(f"Groq Configuration Error: {cfg_status.status_message}", file=sys.stderr)
@@ -534,6 +605,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 output_dir=args.output_dir,
                 settings_path=args.settings,
                 pdf_backend=args.pdf_backend,
+                output_format=args.format,
                 allow_incomplete_draft=args.allow_incomplete_draft,
                 overwrite=args.overwrite,
                 output_filename=args.output_name,
@@ -596,7 +668,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         f"Recommendations Accounted={comp.findings_accounted_in_recommendations}"
     )
     print("Generated Files:")
-    print(f"  DOCX: {result.docx_path}")
+    if result.docx_path:
+        print(f"  DOCX: {result.docx_path}")
+    else:
+        print("  DOCX: Not generated (PDF-only format selected)")
     if result.pdf_result:
         if result.pdf_result.generated:
             print(f"  PDF ({result.pdf_result.backend_used}): {result.pdf_result.pdf_path}")

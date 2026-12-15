@@ -30,6 +30,7 @@ from reportlab.platypus import (
 )
 
 from src.report_content import ReportDocumentModel
+from src.text_sanitizer import make_pdf_safe_text
 
 RL_PKCERT_GREEN = colors.HexColor("#1B4332")
 RL_DARK_SLATE = colors.HexColor("#1F2937")
@@ -41,6 +42,18 @@ RL_ALT_ROW = colors.HexColor("#F9FAFB")
 RL_CODE_BG = colors.HexColor("#F8FAFC")
 RL_WARN_RED = colors.HexColor("#991B1B")
 RL_WARN_BG = colors.HexColor("#FEF2F2")
+
+RL_SEVERITY_COLORS: dict[str, colors.Color] = {
+    "Critical": colors.HexColor("#8B0000"),
+    "High": colors.HexColor("#C0392B"),
+    "Medium": colors.HexColor("#B45309"),
+    "Low": colors.HexColor("#1D4E89"),
+}
+
+
+def _rl_severity_color(label: str) -> colors.Color:
+    base = label.split(" ", 1)[0].strip()
+    return RL_SEVERITY_COLORS.get(base, RL_DARK_SLATE)
 
 
 class PdfGenerationResult(BaseModel):
@@ -99,8 +112,9 @@ def _convert_docx_with_libreoffice(
 
 
 def _rl_safe(text: str) -> str:
-    """Escape XML special characters and preserve line breaks for ReportLab Paragraph."""
-    escaped = xml_escape(text or "")
+    """Normalize text for Type1 fonts, escape XML special characters, and preserve line breaks."""
+    safe = make_pdf_safe_text(text or "")
+    escaped = xml_escape(safe)
     return escaped.replace("\n", "<br/>")
 
 
@@ -188,16 +202,16 @@ def _generate_pdf_with_reportlab(
             "tbl_cell", fontName="Helvetica", fontSize=8.2, leading=10.8, textColor=RL_DARK_SLATE, splitLongWords=1
         ),
         "tbl_cell_center": ParagraphStyle(
-            "tbl_cell_center", fontName="Helvetica", fontSize=8.2, leading=10.8, textColor=RL_DARK_SLATE, alignment=TA_CENTER
+            "tbl_cell_center", fontName="Helvetica", fontSize=8.2, leading=10.8, textColor=RL_DARK_SLATE, alignment=TA_CENTER, splitLongWords=1
         ),
         "tbl_cell_bold": ParagraphStyle(
             "tbl_cell_bold", fontName="Helvetica-Bold", fontSize=8.2, leading=10.8, textColor=RL_DARK_SLATE, splitLongWords=1
         ),
         "tbl_cell_right": ParagraphStyle(
-            "tbl_cell_right", fontName="Helvetica", fontSize=8.5, leading=11, textColor=RL_DARK_SLATE, alignment=TA_RIGHT
+            "tbl_cell_right", fontName="Helvetica", fontSize=8.5, leading=11, textColor=RL_DARK_SLATE, alignment=TA_RIGHT, splitLongWords=1
         ),
         "tbl_cell_bold_right": ParagraphStyle(
-            "tbl_cell_bold_right", fontName="Helvetica-Bold", fontSize=8.5, leading=11, textColor=RL_DARK_SLATE, alignment=TA_RIGHT
+            "tbl_cell_bold_right", fontName="Helvetica-Bold", fontSize=8.5, leading=11, textColor=RL_DARK_SLATE, alignment=TA_RIGHT, splitLongWords=1
         ),
         "tbl_code": ParagraphStyle(
             "tbl_code", fontName="Courier", fontSize=7.6, leading=10.0, textColor=RL_DARK_SLATE, splitLongWords=1
@@ -324,9 +338,14 @@ def _generate_pdf_with_reportlab(
     sev_rows = [[Paragraph("Severity", styles["tbl_hdr"]), Paragraph("Count", styles["tbl_hdr_right"])]]
     for sev_lbl, cnt_str in model.severity_summary_rows:
         is_tot = sev_lbl == "TOTAL"
+        lbl_style = (
+            styles["tbl_cell_bold"]
+            if is_tot
+            else ParagraphStyle(f"sev_sum_{sev_lbl}", parent=styles["tbl_cell_bold"], textColor=_rl_severity_color(sev_lbl))
+        )
         sev_rows.append(
             [
-                Paragraph(_rl_safe(sev_lbl), styles["tbl_cell_bold"]),
+                Paragraph(_rl_safe(sev_lbl), lbl_style),
                 Paragraph(_rl_safe(cnt_str), styles["tbl_cell_bold_right"] if is_tot else styles["tbl_cell_right"]),
             ]
         )
@@ -391,11 +410,14 @@ def _generate_pdf_with_reportlab(
             ]
         ]
         for r in model.consolidated_table_rows:
+            sev_style = ParagraphStyle(
+                f"sev_tbl_{r[0]}", parent=styles["tbl_cell_bold"], textColor=_rl_severity_color(r[2])
+            )
             v_rows.append(
                 [
                     Paragraph(_rl_safe(r[0]), styles["tbl_cell_center"]),
                     Paragraph(_rl_safe(r[1]), styles["tbl_cell"]),
-                    Paragraph(_rl_safe(r[2]), styles["tbl_cell_bold"]),
+                    Paragraph(_rl_safe(r[2]), sev_style),
                     Paragraph(_rl_safe(r[3]), styles["tbl_cell"]),
                     Paragraph(_rl_safe(r[4]), styles["tbl_cell_center"]),
                 ]

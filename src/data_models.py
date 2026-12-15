@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from typing import Any, Literal, Optional
+import re
 from pydantic import BaseModel, Field
+
+from src.text_sanitizer import clean_prose_text, clean_table_cell, is_gibberish_text, strip_xml_control_chars
 
 EXPECTED_CSV_COLUMNS: tuple[str, ...] = (
     "check_name",
@@ -49,6 +52,29 @@ SEVERITY_RANK_MAP: dict[str, int] = {
 }
 
 DEFAULT_PLACEHOLDER = "Not provided"
+
+_CVSS_VECTOR_PREFIX_RE = re.compile(r"CVSS:\d+(?:\.\d+)?/\S+", re.IGNORECASE)
+_CVSS_NUMERIC_RE = re.compile(r"\b(10(?:\.0+)?|[0-9](?:\.[0-9]{1,2})?)\b")
+
+
+def _extract_numeric_cvss_score(raw: Optional[str]) -> Optional[str]:
+    """Extract a valid numeric CVSS score (0.0-10.0), discarding vectors and gibberish."""
+    if not is_present(raw):
+        return None
+    cleaned = strip_xml_control_chars(raw or "").strip()
+    if is_gibberish_text(cleaned, allow_technical=True):
+        return None
+    # Strip embedded vector strings so '3.1' from 'CVSS:3.1/...' is never mistaken for a score
+    without_vec = _CVSS_VECTOR_PREFIX_RE.sub(" ", cleaned).strip()
+    if not without_vec:
+        return None
+    match = _CVSS_NUMERIC_RE.search(without_vec)
+    if not match:
+        return None
+    val = float(match.group(1))
+    if 0.0 <= val <= 10.0:
+        return match.group(1)
+    return None
 
 
 def clean_display(value: Optional[str], placeholder: str = DEFAULT_PLACEHOLDER) -> str:
@@ -161,26 +187,25 @@ class VulnerabilityFinding(BaseModel):
 
     @property
     def display_name(self) -> str:
-        return clean_display(self.check_name, "Unnamed Vulnerability")
+        return clean_table_cell(self.check_name, fallback="Unnamed Vulnerability")
 
     @property
     def display_severity(self) -> str:
         if self.severity_is_expected:
             return self.severity_normalized
-        raw = clean_display(self.severity_original, "")
+        raw = clean_table_cell(self.severity_original, fallback="", allow_technical=False)
         return f"Unknown ({raw})" if raw else "Unknown (Missing)"
 
     @property
     def display_location(self) -> str:
-        return clean_display(self.location)
+        return clean_table_cell(self.location, fallback=DEFAULT_PLACEHOLDER, allow_technical=True)
 
     @property
     def effective_cvss_score(self) -> Optional[str]:
-        if is_present(self.cvss3_score):
-            return self.cvss3_score.strip()  # type: ignore[union-attr]
-        if is_present(self.cvss3_base_score):
-            return self.cvss3_base_score.strip()  # type: ignore[union-attr]
-        return None
+        score = _extract_numeric_cvss_score(self.cvss3_score)
+        if score is not None:
+            return score
+        return _extract_numeric_cvss_score(self.cvss3_base_score)
 
     @property
     def display_cvss(self) -> str:
@@ -192,7 +217,7 @@ class VulnerabilityFinding(BaseModel):
     def display_cvss_detailed(self) -> str:
         """Return score and CVSS vector for detailed analysis without repeating severity labels."""
         score = self.effective_cvss_score
-        vec = clean_display(self.cvss3_vector, "")
+        vec = clean_table_cell(self.cvss3_vector, fallback="", allow_technical=True)
         if score and vec:
             return f"{score} — {vec}"
         if score:
@@ -203,11 +228,11 @@ class VulnerabilityFinding(BaseModel):
 
     @property
     def has_description(self) -> bool:
-        return is_present(self.description)
+        return bool(self.description and clean_prose_text(self.description))
 
     @property
     def has_solution(self) -> bool:
-        return is_present(self.solution)
+        return bool(self.solution and clean_prose_text(self.solution))
 
     @property
     def has_cvss(self) -> bool:
@@ -241,15 +266,31 @@ class AssessmentMetadata(BaseModel):
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "AssessmentMetadata":
-        """Create metadata, converting blank values to consistent defaults."""
+        """Create metadata, converting blank or gibberish values to consistent defaults."""
+        technical_fields = {
+            "target_ip",
+            "target_url",
+            "reference_number",
+            "assessment_date",
+            "date_of_issuance",
+            "document_version",
+            "web_server_cdn",
+            "languages",
+            "platform_cms",
+        }
         cleaned: dict[str, Any] = {}
         defaults = cls()
         for field_name in cls.model_fields:
             raw = data.get(field_name)
+            default_val = getattr(defaults, field_name)
             if raw is None or (isinstance(raw, str) and not raw.strip()):
-                cleaned[field_name] = getattr(defaults, field_name)
+                cleaned[field_name] = default_val
             else:
-                cleaned[field_name] = str(raw).strip()
+                cleaned[field_name] = clean_table_cell(
+                    str(raw),
+                    fallback=default_val,
+                    allow_technical=(field_name in technical_fields),
+                )
         return cls(**cleaned)
 
 
