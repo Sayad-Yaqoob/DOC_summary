@@ -114,9 +114,9 @@ Post-Generation Document & Integrity Verification
 
 ---
 
-## Colleague Handover: Ollama Setup (Local AI)
+## Local AI Setup (Ollama)
 
-The Ollama adapter (`src/ai/ollama_provider.py`) and UI/CLI controls are **already implemented**. Because model weights are not committed to Git, perform these steps on the target workstation:
+To enable local AI-assisted Executive Summary and contextual note generation, install Ollama and pull any supported model on the target workstation:
 
 1. **Install Ollama** from https://ollama.com/download and verify `ollama --version`.
 2. **Pull your chosen model** locally (for example `llama3.1:8b` or `llama3.2`):
